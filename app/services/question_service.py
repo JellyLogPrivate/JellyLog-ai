@@ -12,37 +12,46 @@ class QuestionService:
 - 오늘의 질문 카테고리: {req.category}
 - 이전 대화/메모: {req.past_context or '특이사항 없음'}
 
-위 맥락을 바탕으로, {req.user_name}에게 오늘 건넬 가볍고 다정한 질문 1개만 작성하세요."""
+위 맥락을 바탕으로, {req.user_name}에게 오늘 건넬 가볍고 구체적인 질문 1개만 이모지 없이 작성하세요."""
 
         client = ollama.AsyncClient()
         
-        response = await client.chat(
-            model=settings.OLLAMA_MODEL,
-            messages=[
-                {'role': 'system', 'content': SYSTEM_QUESTION_PROMPT},
-                {'role': 'user', 'content': user_prompt},
-            ],
-            options={
-                'temperature': 0.3,
-                'top_p': 0.8,
-                'repeat_penalty': 1.2,
-                'num_predict': 80,
-                'stop': ["\n", "(#@", "[서연", "사용자:"]
-            }
-        )
-        
-        raw_content = response['message']['content'].strip()
-        cleaned_question = self._clean_generated_text(raw_content)
-        
-        return cleaned_question
+        try:
+            response = await client.chat(
+                model=settings.OLLAMA_MODEL,
+                messages=[
+                    {'role': 'system', 'content': SYSTEM_QUESTION_PROMPT},
+                    {'role': 'user', 'content': user_prompt},
+                ],
+                options={
+                    'temperature': 0.4,
+                    'top_p': 0.8,
+                    'repeat_penalty': 1.3,
+                    'num_predict': 60,
+                    'stop': ["\n", "(#@", "[서연", "사용자:", "답변:"]
+                }
+            )
+            
+            raw_content = response['message']['content'].strip()
+            cleaned_question = self._clean_generated_text(raw_content, req.user_name)
+            return cleaned_question
 
-    def _clean_generated_text(self, text: str) -> str:
+        except Exception as e:
+            return f"{req.user_name}아, 오늘 집에 오자마자 제일 먼저 한 게 뭐야?"
+
+    def _clean_generated_text(self, text: str, user_name: str) -> str:
+        # ai가 생성한 텍스트에서 반복되는 문자, 공백 등등 제거.
         first_line = text.split("\n")[0].strip()
-        first_line = re.sub(r'([!?~@#$%\^&*])\1{2,}', r'\1', first_line) #반복 문자 제거
+        first_line = re.sub(r'[^\w\s\.\?\!,가-힣]', '', first_line)
         
-        first_line = first_line.strip('"\'')
-        if len(first_line) < 5:
-            return "오늘 하루 동안 기억에 남는 소소한 순간이 있었나요?" #정리 후 텍스트가 너무 짧을 경우 대체 질문 반환
+        first_line = re.sub(r'([!?\.,])\1+', r'\1', first_line)
+        first_line = re.sub(r'\s+', ' ', first_line).strip(' "\'')
+        
+        banned_words = ["어땠어", "무슨 일", "지냈어", "안녕", "어떠셨"]
+        is_banned = any(word in first_line for word in banned_words)
+        
+        if len(first_line) < 8 or is_banned:
+            return f"{user_name}아, 오늘 하루 동안 기억에 남는 소소한 순간이 있었어?"
             
         return first_line
 
