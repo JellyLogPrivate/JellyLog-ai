@@ -1,36 +1,43 @@
+import logging
 import re
+
 import ollama
+
 from app.core.config import settings
 from app.schemas.question_schema import DailyQuestionRequest
+
+logger = logging.getLogger(__name__)
+
+_BANNED_WORDS = ("어땠어", "무슨 일", "지냈어", "안녕", "어떠셨")
+_ALLOWED_CHARS_PATTERN = re.compile(r'[^\w\s\.\?\!,가-힣]')
+_REPEAT_PUNCT_PATTERN = re.compile(r'([!?\.,])\1+')
+_WHITESPACE_PATTERN = re.compile(r'\s+')
+_HANGUL_PATTERN = re.compile(r'[가-힣]')
+
 
 class QuestionValidator:
     def clean_by_rules(self, text: str) -> str | None:
         first_line = text.split("\n")[0].strip()
-        first_line = re.sub(r'[^\w\s\.\?\!,가-힣]', '', first_line)
-        first_line = re.sub(r'([!?\.,])\1+', r'\1', first_line)
-        first_line = re.sub(r'\s+', ' ', first_line).strip(' "\'')
+        first_line = _ALLOWED_CHARS_PATTERN.sub('', first_line)
+        first_line = _REPEAT_PUNCT_PATTERN.sub(r'\1', first_line)
+        first_line = _WHITESPACE_PATTERN.sub(' ', first_line).strip(' "\'')
 
-        hangul_count = len(re.findall(r'[가-힣]', first_line))
-        if hangul_count < 5:
+        if len(_HANGUL_PATTERN.findall(first_line)) < 5:
             return None
-
         if "?" not in first_line:
             return None
-
         if len(first_line) < 8:
             return None
-
-        banned_words = ["어땠어", "무슨 일", "지냈어", "안녕", "어떠셨"]
-        if any(word in first_line for word in banned_words):
+        if any(word in first_line for word in _BANNED_WORDS):
             return None
 
         return first_line
 
     async def validate_by_ai(
-        self, 
-        client: ollama.AsyncClient, 
-        candidate_question: str, 
-        req: DailyQuestionRequest
+        self,
+        client: ollama.AsyncClient,
+        candidate_question: str,
+        req: DailyQuestionRequest,
     ) -> bool:
         eval_prompt = f"""다음 질문이 주어진 조건과 맥락에 비추어 볼 때 적절한지 엄격하게 평가해주세요.
 
@@ -50,17 +57,13 @@ class QuestionValidator:
             response = await client.chat(
                 model=settings.OLLAMA_MODEL,
                 messages=[{'role': 'user', 'content': eval_prompt}],
-                options={
-                    'temperature': 0.0,
-                    'num_predict': 10
-                }
+                options={'temperature': 0.0, 'num_predict': 10},
             )
-            
             result = response['message']['content'].strip().upper()
             return "PASS" in result
-
-        except Exception as e:
-            print(e)
+        except Exception:
+            logger.exception("AI 검증 호출 실패 - 검증을 통과시키고 진행합니다.")
             return True
+
 
 question_validator = QuestionValidator()
