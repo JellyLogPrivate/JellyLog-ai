@@ -1,10 +1,14 @@
-import io
+import logging
 import math
 import statistics
-import wave
+import subprocess
+import sys
 from array import array
+from collections.abc import Sequence
 
 from app.schemas.voice_schema import VoiceAnalysisData, VoiceMetrics
+
+logger = logging.getLogger(__name__)
 
 
 class VoiceAnalysisError(Exception):
@@ -14,14 +18,38 @@ class VoiceAnalysisError(Exception):
 
 
 class VoiceAnalysisService:
+    """Extract non-diagnostic acoustic features without persisting raw audio.
+
+    Every accepted source format is decoded to 16 kHz mono signed PCM by FFmpeg.
+    The feature extractor intentionally reports observable audio characteristics,
+    not emotion, depression, or any other health condition.
+    """
+
     FRAME_SECONDS = 0.03
+    LONG_PAUSE_SECONDS = 0.6
+    MIN_PITCH_HZ = 75
+    MAX_PITCH_HZ = 350
 
-    def __init__(self, max_duration_seconds: float):
+    def __init__(
+        self,
+        max_duration_seconds: float,
+        sample_rate_hz: int,
+        ffmpeg_binary: str,
+        decode_timeout_seconds: float,
+    ):
         self._max_duration_seconds = max_duration_seconds
+        self._sample_rate_hz = sample_rate_hz
+        self._ffmpeg_binary = ffmpeg_binary
+        self._decode_timeout_seconds = decode_timeout_seconds
 
-    def analyze(self, content: bytes, transcript: str | None = None) -> VoiceAnalysisData:
-        samples, sample_rate = self._read_wav(content)
-        duration = len(samples) / sample_rate
+    def analyze(
+        self,
+        content: bytes,
+        source_format: str,
+        transcript: str | None = None,
+    ) -> VoiceAnalysisData:
+        pcm_samples = self._decode_to_pcm(content)
+        duration = len(pcm_samples) / self._sample_rate_hz
         if duration > self._max_duration_seconds:
             raise VoiceAnalysisError(
                 f"녹음은 최대 {self._max_duration_seconds:.0f}초까지 분석할 수 있습니다.",
@@ -30,96 +58,151 @@ class VoiceAnalysisService:
         if duration < 0.3:
             raise VoiceAnalysisError("0.3초 이상의 음성을 녹음해 주세요.")
 
-        frame_size = max(1, int(sample_rate * self.FRAME_SECONDS))
-        frames = [samples[index:index + frame_size] for index in range(0, len(samples), frame_size)]
-        dbfs_values = [self._dbfs(frame) for frame in frames]
-        speech_flags, threshold = self._speech_flags(dbfs_values)
-        speech_frames = [frame for frame, is_speech in zip(frames, speech_flags) if is_speech]
+        frame_size = max(1, int(self._sample_rate_hz * self.FRAME_SECONDS))
+        frame_ranges = [
+            (start, min(start + frame_size, len(pcm_samples)))
+            for start in range(0, len(pcm_samples), frame_size)
+        ]
+        dbfs_values = [self._dbfs(pcm_samples[start:end]) for start, end in frame_ranges]
+        speech_flags, _ = self._speech_flags(dbfs_values)
         speech_dbfs = [value for value, is_speech in zip(dbfs_values, speech_flags) if is_speech]
-        speech_duration = sum(len(frame) for frame in speech_frames) / sample_rate
+        non_speech_dbfs = [value for value, is_speech in zip(dbfs_values, speech_flags) if not is_speech]
+        speech_duration = sum(
+            end - start
+            for (start, end), is_speech in zip(frame_ranges, speech_flags)
+            if is_speech
+        ) / self._sample_rate_hz
         silence_ratio = 1 - (speech_duration / duration)
+        long_pause_count, long_pause_duration = self._long_pause_metrics(speech_flags, frame_ranges)
+
+        average_loudness = round(statistics.fmean(speech_dbfs), 2) if speech_dbfs else None
+        noise_floor = round(statistics.fmean(non_speech_dbfs), 2) if non_speech_dbfs else None
+        signal_to_noise = (
+            round(average_loudness - noise_floor, 2)
+            if average_loudness is not None and noise_floor is not None
+            else None
+        )
+        clipping_ratio = sum(abs(sample) >= 32_440 for sample in pcm_samples) / len(pcm_samples)
 
         notes: list[str] = []
-        if speech_duration < 1.0:
+        if speech_duration < 0.5:
+            notes.append("발화 구간이 충분히 확인되지 않았습니다. 1초 이상 또렷하게 말한 뒤 다시 녹음해 주세요.")
+        elif speech_duration < 1.0:
             notes.append("발화 구간이 1초보다 짧아 일부 지표의 신뢰도가 낮습니다.")
-        if len(speech_frames) == 0:
-            notes.append("음성으로 판정된 구간이 충분하지 않습니다.")
-        non_speech_dbfs = [value for value, is_speech in zip(dbfs_values, speech_flags) if not is_speech]
-        if non_speech_dbfs and (statistics.fmean(speech_dbfs) - statistics.fmean(non_speech_dbfs) < 6):
-            notes.append("녹음의 음량 대비가 낮아 주변 소음의 영향을 받았을 수 있습니다.")
+        if signal_to_noise is not None and signal_to_noise < 8:
+            notes.append("발화와 배경 소리의 차이가 작아 주변 소음의 영향을 받았을 수 있습니다.")
+        if average_loudness is not None and average_loudness < -50:
+            notes.append("녹음 음량이 낮아 일부 지표의 신뢰도가 낮습니다.")
+        if clipping_ratio > 0.01:
+            notes.append("녹음 음량이 너무 커 일부 구간이 잘렸을 수 있습니다.")
 
-        loudness = round(statistics.fmean(speech_dbfs), 2) if speech_dbfs else -96.0
-        pitch_values = self._estimate_pitch_values(speech_frames, sample_rate)
+        pitch_values = self._estimate_pitch_values(pcm_samples, frame_ranges, speech_flags)
         pitch_median = round(statistics.median(pitch_values), 1) if pitch_values else None
         pitch_range = (
             round(self._percentile(pitch_values, 90) - self._percentile(pitch_values, 10), 1)
             if len(pitch_values) >= 3
             else None
         )
-        if not pitch_values:
+        if speech_duration >= 0.5 and not pitch_values:
             notes.append("피치를 추정할 만큼 선명한 발화 구간이 부족합니다.")
 
+        cleaned_transcript = (transcript or "").strip()
         speaking_rate = None
-        if transcript and speech_duration > 0:
-            word_count = len(transcript.strip().split())
-            speaking_rate = round(word_count / speech_duration, 2) if word_count else 0.0
+        if cleaned_transcript and speech_duration >= 0.5:
+            eojeol_count = len(cleaned_transcript.split())
+            speaking_rate = round(eojeol_count / speech_duration, 2) if eojeol_count else 0.0
 
+        quality = "insufficient" if speech_duration < 0.5 else ("low" if notes else "good")
         metrics = VoiceMetrics(
             duration_seconds=round(duration, 2),
             speech_duration_seconds=round(speech_duration, 2),
             silence_ratio=round(max(0.0, min(1.0, silence_ratio)), 3),
-            average_loudness_dbfs=loudness,
+            long_pause_count=long_pause_count,
+            long_pause_duration_seconds=round(long_pause_duration, 2),
+            average_loudness_dbfs=average_loudness,
+            noise_floor_dbfs=noise_floor,
+            signal_to_noise_db=signal_to_noise,
+            clipping_ratio=round(clipping_ratio, 4),
             speaking_rate_words_per_second=speaking_rate,
             pitch_median_hz=pitch_median,
             pitch_range_hz=pitch_range,
         )
-        has_quality_issue = bool(notes)
         return VoiceAnalysisData(
-            sample_rate_hz=sample_rate,
-            quality="low" if has_quality_issue else "good",
-            quality_notes=notes or [f"발화 감지 임계값: {threshold:.1f} dBFS"],
+            format=source_format,
+            sample_rate_hz=self._sample_rate_hz,
+            quality=quality,
+            quality_notes=notes,
+            transcript_source="client" if cleaned_transcript else "not_provided",
             metrics=metrics,
         )
 
-    def _read_wav(self, content: bytes) -> tuple[list[float], int]:
+    def _decode_to_pcm(self, content: bytes) -> array:
+        # Decode at most one extra second. This bounds both output memory and work
+        # before the duration limit can be enforced.
+        decode_limit = self._max_duration_seconds + 1
+        command = [
+            self._ffmpeg_binary,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-i",
+            "pipe:0",
+            "-map",
+            "0:a:0?",
+            "-vn",
+            "-t",
+            str(decode_limit),
+            "-ac",
+            "1",
+            "-ar",
+            str(self._sample_rate_hz),
+            "-f",
+            "s16le",
+            "pipe:1",
+        ]
         try:
-            with wave.open(io.BytesIO(content), "rb") as wav:
-                channels = wav.getnchannels()
-                sample_width = wav.getsampwidth()
-                sample_rate = wav.getframerate()
-                frame_count = wav.getnframes()
-                compression = wav.getcomptype()
-                raw_frames = wav.readframes(frame_count)
-        except (wave.Error, EOFError) as exc:
-            raise VoiceAnalysisError("손상되지 않은 WAV 파일을 업로드해 주세요.") from exc
+            completed = subprocess.run(
+                command,
+                input=content,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+                timeout=self._decode_timeout_seconds,
+            )
+        except FileNotFoundError as exc:
+            logger.error("FFmpeg binary not found: %s", self._ffmpeg_binary)
+            raise VoiceAnalysisError("음성 분석 서버에 FFmpeg가 설치되어 있지 않습니다.", status_code=503) from exc
+        except subprocess.TimeoutExpired as exc:
+            logger.warning("Audio decoding timed out after %.1fs", self._decode_timeout_seconds)
+            raise VoiceAnalysisError("음성 파일을 처리하는 데 시간이 너무 오래 걸립니다.", status_code=408) from exc
 
-        if compression != "NONE" or sample_width != 2:
-            raise VoiceAnalysisError("16-bit PCM WAV 형식만 지원합니다. 모바일에서 WAV(16-bit)로 변환해 업로드해 주세요.")
-        if channels not in (1, 2) or sample_rate < 8_000 or sample_rate > 48_000:
-            raise VoiceAnalysisError("8~48 kHz의 모노 또는 스테레오 WAV 파일만 지원합니다.")
+        if completed.returncode != 0 or not completed.stdout:
+            logger.info("Audio decoding rejected (ffmpeg exit=%s)", completed.returncode)
+            raise VoiceAnalysisError("지원하지 않거나 손상된 음성 파일입니다.")
+        if len(completed.stdout) % 2:
+            raise VoiceAnalysisError("음성 파일을 정상적으로 변환하지 못했습니다.")
 
-        pcm = array("h")
-        pcm.frombytes(raw_frames)
-        if pcm.itemsize != 2:
-            raise VoiceAnalysisError("현재 서버는 16-bit PCM WAV 파일만 지원합니다.")
-        if channels == 2:
-            samples = [(pcm[index] + pcm[index + 1]) / 65536.0 for index in range(0, len(pcm), 2)]
-        else:
-            samples = [value / 32768.0 for value in pcm]
-        return samples, sample_rate
+        pcm_samples = array("h")
+        pcm_samples.frombytes(completed.stdout)
+        if sys.byteorder != "little":
+            pcm_samples.byteswap()
+        return pcm_samples
 
     @staticmethod
-    def _dbfs(frame: list[float]) -> float:
+    def _dbfs(frame: Sequence[int]) -> float:
         if not frame:
             return -96.0
-        rms = math.sqrt(sum(sample * sample for sample in frame) / len(frame))
-        return max(-96.0, 20 * math.log10(max(rms, 1e-8)))
+        mean_square = sum(sample * sample for sample in frame) / len(frame)
+        normalized_rms = math.sqrt(mean_square) / 32_768.0
+        return max(-96.0, 20 * math.log10(max(normalized_rms, 1e-8)))
 
     def _speech_flags(self, dbfs_values: list[float]) -> tuple[list[bool], float]:
         upper_energy = self._percentile(dbfs_values, 90)
         threshold = max(-55.0, min(-25.0, upper_energy - 25.0))
         flags = [value >= threshold for value in dbfs_values]
 
+        # Keep natural very short pauses inside an utterance and reject isolated noise frames.
         for index in range(1, len(flags) - 1):
             if not flags[index] and flags[index - 1] and flags[index + 1]:
                 flags[index] = True
@@ -128,14 +211,51 @@ class VoiceAnalysisService:
                 flags[index] = False
         return flags, threshold
 
-    def _estimate_pitch_values(self, frames: list[list[float]], sample_rate: int) -> list[float]:
-        if not frames:
-            return []
-        chosen = frames[:120] if len(frames) <= 120 else [frames[index] for index in range(0, len(frames), max(1, len(frames) // 120))][:120]
-        return [pitch for frame in chosen if (pitch := self._estimate_pitch(frame, sample_rate)) is not None]
+    def _long_pause_metrics(
+        self,
+        speech_flags: list[bool],
+        frame_ranges: list[tuple[int, int]],
+    ) -> tuple[int, float]:
+        speech_indexes = [index for index, is_speech in enumerate(speech_flags) if is_speech]
+        if len(speech_indexes) < 2:
+            return 0, 0.0
 
-    @staticmethod
-    def _estimate_pitch(frame: list[float], sample_rate: int) -> float | None:
+        pause_count = 0
+        pause_duration = 0.0
+        current_pause = 0.0
+        for index in range(speech_indexes[0], speech_indexes[-1] + 1):
+            start, end = frame_ranges[index]
+            if speech_flags[index]:
+                if current_pause >= self.LONG_PAUSE_SECONDS:
+                    pause_count += 1
+                    pause_duration += current_pause
+                current_pause = 0.0
+            else:
+                current_pause += (end - start) / self._sample_rate_hz
+        return pause_count, pause_duration
+
+    def _estimate_pitch_values(
+        self,
+        pcm_samples: array,
+        frame_ranges: list[tuple[int, int]],
+        speech_flags: list[bool],
+    ) -> list[float]:
+        speech_ranges = [
+            frame_range
+            for frame_range, is_speech in zip(frame_ranges, speech_flags)
+            if is_speech
+        ]
+        if not speech_ranges:
+            return []
+        step = max(1, math.ceil(len(speech_ranges) / 120))
+        pitches: list[float] = []
+        for start, end in speech_ranges[::step][:120]:
+            pitch = self._estimate_pitch(pcm_samples[start:end], self._sample_rate_hz)
+            if pitch is not None:
+                pitches.append(pitch)
+        return pitches
+
+    def _estimate_pitch(self, frame: Sequence[int], sample_rate: int) -> float | None:
         values = frame[::2]
         effective_rate = sample_rate / 2
         if len(values) < 100:
@@ -143,18 +263,25 @@ class VoiceAnalysisService:
         mean = statistics.fmean(values)
         centered = [value - mean for value in values]
         energy = sum(value * value for value in centered)
-        if energy < 1e-5:
+        if energy < 1e5:
             return None
-        min_lag = max(1, int(effective_rate / 350))
-        max_lag = min(len(centered) // 2, int(effective_rate / 75))
-        best_lag, best_score = 0, 0.0
+
+        min_lag = max(1, int(effective_rate / self.MAX_PITCH_HZ))
+        max_lag = min(len(centered) // 2, int(effective_rate / self.MIN_PITCH_HZ))
+        scores: list[tuple[int, float]] = []
         for lag in range(min_lag, max_lag + 1):
-            correlation = sum(centered[index] * centered[index + lag] for index in range(len(centered) - lag))
-            score = correlation / energy
-            if score > best_score:
-                best_lag, best_score = lag, score
-        if best_lag == 0 or best_score < 0.25:
+            left = centered[:-lag]
+            right = centered[lag:]
+            numerator = sum(a * b for a, b in zip(left, right))
+            denominator = math.sqrt(sum(a * a for a in left) * sum(b * b for b in right))
+            score = numerator / denominator if denominator else 0.0
+            scores.append((lag, score))
+        best_score = max(score for _, score in scores)
+        if best_score < 0.35:
             return None
+        # Harmonics can produce equally high peaks at two or three periods. Pick
+        # the earliest near-optimal lag to avoid reporting a subharmonic pitch.
+        best_lag = next(lag for lag, score in scores if score >= best_score * 0.98)
         return effective_rate / best_lag
 
     @staticmethod
