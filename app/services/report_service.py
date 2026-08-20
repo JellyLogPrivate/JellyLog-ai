@@ -55,13 +55,6 @@ _URGENT_TAGS = {"자살", "자해", "타해", "자살생각", "죽고싶음"}
 
 
 class ReportService:
-    """Generate a stateless, non-diagnostic report from general-server payloads.
-
-    Source records are used only in memory during this request. The service does
-    not read a database, write a database, or retain raw audio/text after it
-    returns a response.
-    """
-
     def __init__(self, client: ollama.AsyncClient, llm_semaphore: asyncio.Semaphore):
         self._client = client
         self._semaphore = llm_semaphore

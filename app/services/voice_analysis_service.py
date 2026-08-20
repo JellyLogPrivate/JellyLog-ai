@@ -18,12 +18,6 @@ class VoiceAnalysisError(Exception):
 
 
 class VoiceAnalysisService:
-    """Extract non-diagnostic acoustic features without persisting raw audio.
-
-    Every accepted source format is decoded to 16 kHz mono signed PCM by FFmpeg.
-    The feature extractor intentionally reports observable audio characteristics,
-    not emotion, depression, or any other health condition.
-    """
 
     FRAME_SECONDS = 0.03
     LONG_PAUSE_SECONDS = 0.6
@@ -137,8 +131,6 @@ class VoiceAnalysisService:
         )
 
     def _decode_to_pcm(self, content: bytes) -> array:
-        # Decode at most one extra second. This bounds both output memory and work
-        # before the duration limit can be enforced.
         decode_limit = self._max_duration_seconds + 1
         command = [
             self._ffmpeg_binary,
@@ -202,7 +194,6 @@ class VoiceAnalysisService:
         threshold = max(-55.0, min(-25.0, upper_energy - 25.0))
         flags = [value >= threshold for value in dbfs_values]
 
-        # Keep natural very short pauses inside an utterance and reject isolated noise frames.
         for index in range(1, len(flags) - 1):
             if not flags[index] and flags[index - 1] and flags[index + 1]:
                 flags[index] = True
@@ -279,8 +270,6 @@ class VoiceAnalysisService:
         best_score = max(score for _, score in scores)
         if best_score < 0.35:
             return None
-        # Harmonics can produce equally high peaks at two or three periods. Pick
-        # the earliest near-optimal lag to avoid reporting a subharmonic pitch.
         best_lag = next(lag for lag, score in scores if score >= best_score * 0.98)
         return effective_rate / best_lag
 

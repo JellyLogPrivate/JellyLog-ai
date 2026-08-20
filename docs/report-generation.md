@@ -1,20 +1,11 @@
-# Stateless report-generation API
+# 리포트 생성 API
 
-`POST /api/v1/reports/generate` creates one Korean reflection report from data supplied by the general server.
+## 요청
 
-The AI server does **not** have a database, does not look up past records, and does not save the request body. The general server owns authentication and storage, then sends the period's records (and optional previous-period aggregates) in each request.
-
-```text
-general server database
-  -> period records + optional comparison aggregate
-  -> POST /api/v1/reports/generate
-  -> structured report JSON
-  -> general server stores/displays the result
+```http
+POST /api/v1/reports/generate
+Content-Type: application/json
 ```
-
-Do not send raw audio here. First call `POST /api/v1/voice/analyze`, then attach only its `data` object as `voice_analysis` on a record.
-
-## Request
 
 ```json
 {
@@ -26,7 +17,7 @@ Do not send raw audio here. First call `POST /api/v1/voice/analyze`, then attach
   },
   "entries": [
     {
-      "id": "opaque-record-001",
+      "id": "record-001",
       "date": "2026-08-03",
       "source": "daily_answer",
       "question": "오늘 업무 보면서 유독 마음이 답답했던 순간이 있었어?",
@@ -48,12 +39,28 @@ Do not send raw audio here. First call `POST /api/v1/voice/analyze`, then attach
           "average_loudness_dbfs": -28.5,
           "noise_floor_dbfs": -50.0,
           "signal_to_noise_db": 21.5,
-          "clipping_ratio": 0,
+          "clipping_ratio": 0.0,
           "speaking_rate_words_per_second": 2.1,
           "pitch_median_hz": 185.0,
           "pitch_range_hz": 42.0
         }
       }
+    },
+    {
+      "id": "record-002",
+      "date": "2026-08-12",
+      "source": "daily_answer",
+      "text": "동료와 점심을 먹으며 잠깐 웃었어요.",
+      "self_check": {"mood": 3, "energy": 2},
+      "emotion_tags": ["관계", "휴식"]
+    },
+    {
+      "id": "record-003",
+      "date": "2026-08-22",
+      "source": "daily_answer",
+      "text": "집에 와서 좋아하는 영상을 보며 쉬었어요.",
+      "self_check": {"mood": 3, "energy": 3},
+      "emotion_tags": ["휴식"]
     }
   ],
   "comparison": {
@@ -61,54 +68,72 @@ Do not send raw audio here. First call `POST /api/v1/voice/analyze`, then attach
     "entry_count": 8,
     "days_with_entries": 6,
     "average_mood": 3.1,
-    "average_energy": 2.8,
-    "voice_baseline": {
-      "good_sample_count": 4,
-      "median_silence_ratio": 0.31,
-      "median_speaking_rate_words_per_second": 2.4,
-      "median_long_pause_count": 1.0
-    }
+    "average_energy": 2.8
   }
 }
 ```
 
-`id` must be an opaque ID issued by the general server; never put a user ID in it. The response uses these IDs only to let the general server trace an observation back to a source record.
+`entries[].voice_analysis`에는 음성 분석 API 응답의 `data` 객체를 넣음. `comparison`은 선택값임.
 
-## Limits and validation
+## 응답
 
-- Period: maximum 31 days (`weekly` is maximum 7 days)
-- Records: 1–60 records
-- Text per record: maximum 1,500 characters
-- Total text: maximum 15,000 characters
-- Every record date must fall within `period` and IDs must be unique
-- `self_check.mood` and `self_check.energy` are direct 1–5 user selections; they are never inferred from voice or text.
-
-Only `voice_analysis.quality == "good"` entries are aggregated. The report returns the numerical voice summary separately and never treats voice measurements as emotion, depression, or risk indicators.
-
-## Response behavior
-
-`data.status` is one of:
-
-- `complete`: enough text records were supplied; the model produced a validated report or a safe fallback.
-- `insufficient_data`: fewer than three text records were supplied. The API returns a limited, deterministic summary without claiming a trend.
-- `safety_support`: an urgent self-harm/suicide-intent phrase was found in the supplied text. The model is not called; the response prioritizes direct support information.
-
-`generation_mode` is `llm`, `fallback`, or `safety`. A fallback is intentional: it is used when the local model times out, produces invalid JSON, mentions diagnostic language, or cites an unknown record ID.
-
-Every normal report includes this fixed notice:
-
-> 이 리포트는 사용자가 남긴 기록을 돌아보기 위한 참고용 요약이며, 정신건강 상태를 진단하거나 판단하지 않습니다.
-
-For `safety_support`, the API returns the Korean suicide-prevention helpline (`109`) and urgent help (`112` or `119`). This report-level check is only a backup; the general server should run its own real-time safety flow when a user saves an individual record.
-
-## Configuration
-
-- `REPORT_OLLAMA_TIMEOUT`: report LLM timeout in seconds, default `15`
-- `MAX_REPORT_GENERATION_RETRIES`: valid-output retry count, default `1`
-- `OLLAMA_MODEL`: default `gemma4:e4b-it-qat`
-
-## Local verification
-
-```bash
-venv/bin/python -m unittest tests.test_report_service tests.test_report_endpoint -v
+```json
+{
+  "success": true,
+  "message": "리포트가 생성되었습니다.",
+  "data": {
+    "status": "complete",
+    "generation_mode": "llm",
+    "period": {
+      "type": "monthly",
+      "start_date": "2026-08-01",
+      "end_date": "2026-08-31",
+      "label": "8월"
+    },
+    "coverage": {
+      "entry_count": 3,
+      "days_with_entries": 3,
+      "text_entry_count": 3,
+      "self_check_entry_count": 3,
+      "included_voice_entry_count": 1,
+      "voice_comparison_available": false,
+      "limitations": []
+    },
+    "report": {
+      "title": "기록 속 휴식의 순간을 돌아본 8월",
+      "opening": "이번 기간에는 업무 뒤 피로를 남긴 기록과 쉬는 순간을 남긴 기록이 함께 있었어요.",
+      "observations": [
+        {
+          "category": "반복된 주제",
+          "text": "업무가 길어진 날에 피로를 언급한 기록이 있었어요.",
+          "evidence_entry_ids": ["record-001"],
+          "confidence": "supported"
+        }
+      ],
+      "recurring_themes": ["휴식", "업무"],
+      "restorative_moments": ["동료와 점심을 먹은 시간"],
+      "reflection_question": "이번 달에 잠깐이라도 숨이 놓였던 순간은 언제였어?",
+      "notice": "이 리포트는 사용자가 남긴 기록을 돌아보기 위한 참고용 요약이며, 정신건강 상태를 진단하거나 판단하지 않습니다."
+    },
+    "voice_observation": {
+      "included_record_count": 1,
+      "comparison_available": false,
+      "metrics": {
+        "median_silence_ratio": 0.28,
+        "median_speaking_rate_words_per_second": 2.1,
+        "median_long_pause_count": 1.0,
+        "median_pitch_hz": 185.0
+      },
+      "summary": "분석 가능한 음성 기록이 1건 있어요.",
+      "limitations": [
+        "음성 지표는 녹음 환경과 개인차의 영향을 받으며, 감정이나 건강 상태를 판단하는 근거가 아닙니다."
+      ]
+    },
+    "safety": {
+      "level": "normal",
+      "message": null,
+      "resources": []
+    }
+  }
+}
 ```

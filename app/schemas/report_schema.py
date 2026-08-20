@@ -19,7 +19,6 @@ REPORT_NOTICE = (
 
 
 class ReportSchema(BaseModel):
-    """Shared strict base for the stateless report API contract."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -44,7 +43,6 @@ class ReportPeriod(ReportSchema):
 
 
 class SelfCheck(ReportSchema):
-    """Optional values explicitly selected by the user, not inferred by the AI."""
 
     mood: int | None = Field(default=None, ge=1, le=5, description="사용자가 직접 고른 기분 점수")
     energy: int | None = Field(default=None, ge=1, le=5, description="사용자가 직접 고른 에너지 점수")
@@ -57,7 +55,6 @@ class SelfCheck(ReportSchema):
 
 
 class VoiceBaseline(ReportSchema):
-    """Aggregate values from the previous period, calculated by the general server."""
 
     good_sample_count: int = Field(ge=0, le=60)
     median_silence_ratio: float | None = Field(default=None, ge=0, le=1)
@@ -66,7 +63,6 @@ class VoiceBaseline(ReportSchema):
 
 
 class ReportComparison(ReportSchema):
-    """Optional, already-aggregated previous-period context supplied by the general server."""
 
     period_label: str = Field(min_length=1, max_length=50)
     entry_count: int = Field(ge=0, le=60)
@@ -77,7 +73,6 @@ class ReportComparison(ReportSchema):
 
 
 class ReportEntry(ReportSchema):
-    """One opaque record owned and supplied by the general server."""
 
     id: str = Field(min_length=1, max_length=120, description="일반 서버가 발급한 불투명한 기록 식별자")
     date: date
@@ -111,7 +106,6 @@ class ReportEntry(ReportSchema):
 
 
 class ReportGenerateRequest(ReportSchema):
-    """All source data is sent by the general server for one in-memory generation."""
 
     period: ReportPeriod
     entries: list[ReportEntry] = Field(min_length=1, max_length=60)

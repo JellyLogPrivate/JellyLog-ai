@@ -15,7 +15,6 @@ async def generate_report(
     request: ReportGenerateRequest,
     report_service: ReportService = Depends(get_report_service),
 ):
-    """Create one in-memory report from records supplied by the general server."""
     try:
         data = await report_service.generate(request)
     except Exception as exc:
