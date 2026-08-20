@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+import re
+from datetime import date
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.schemas.voice_schema import VoiceAnalysisData
+
+
+_EMOTION_TAG_PATTERN = re.compile(r"^[가-힣A-Za-z0-9 ]+$")
+
+
+REPORT_NOTICE = (
+    "이 리포트는 사용자가 남긴 기록을 돌아보기 위한 참고용 요약이며, "
+    "정신건강 상태를 진단하거나 판단하지 않습니다."
+)
+
+
+class ReportSchema(BaseModel):
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class ReportPeriod(ReportSchema):
+    type: Literal["weekly", "monthly", "custom"] = "monthly"
+    start_date: date
+    end_date: date
+    label: str | None = Field(default=None, max_length=50)
+
+    @model_validator(mode="after")
+    def validate_dates(self) -> "ReportPeriod":
+        if self.end_date < self.start_date:
+            raise ValueError("end_date는 start_date보다 빠를 수 없습니다.")
+
+        day_count = (self.end_date - self.start_date).days + 1
+        if day_count > 31:
+            raise ValueError("리포트 기간은 최대 31일까지 지정할 수 있습니다.")
+        if self.type == "weekly" and day_count > 7:
+            raise ValueError("weekly 리포트 기간은 최대 7일까지 지정할 수 있습니다.")
+        return self
+
+
+class SelfCheck(ReportSchema):
+
+    mood: int | None = Field(default=None, ge=1, le=5, description="사용자가 직접 고른 기분 점수")
+    energy: int | None = Field(default=None, ge=1, le=5, description="사용자가 직접 고른 에너지 점수")
+
+    @model_validator(mode="after")
+    def require_one_value(self) -> "SelfCheck":
+        if self.mood is None and self.energy is None:
+            raise ValueError("self_check에는 mood 또는 energy 중 하나가 필요합니다.")
+        return self
+
+
+class VoiceBaseline(ReportSchema):
+
+    good_sample_count: int = Field(ge=0, le=60)
+    median_silence_ratio: float | None = Field(default=None, ge=0, le=1)
+    median_speaking_rate_words_per_second: float | None = Field(default=None, ge=0, le=20)
+    median_long_pause_count: float | None = Field(default=None, ge=0, le=100)
+
+
+class ReportComparison(ReportSchema):
+
+    period_label: str = Field(min_length=1, max_length=50)
+    entry_count: int = Field(ge=0, le=60)
+    days_with_entries: int = Field(ge=0, le=31)
+    average_mood: float | None = Field(default=None, ge=1, le=5)
+    average_energy: float | None = Field(default=None, ge=1, le=5)
+    voice_baseline: VoiceBaseline | None = None
+
+
+class ReportEntry(ReportSchema):
+
+    id: str = Field(min_length=1, max_length=120, description="일반 서버가 발급한 불투명한 기록 식별자")
+    date: date
+    source: Literal["daily_answer", "chat", "voice"] = "daily_answer"
+    question: str | None = Field(default=None, max_length=500)
+    text: str | None = Field(default=None, max_length=1_500)
+    self_check: SelfCheck | None = None
+    emotion_tags: list[str] = Field(default_factory=list, max_length=10)
+    voice_analysis: VoiceAnalysisData | None = Field(
+        default=None,
+        description="POST /voice/analyze 응답의 data 객체. 원본 음성은 보내지 않습니다.",
+    )
+
+    @field_validator("emotion_tags")
+    @classmethod
+    def validate_emotion_tags(cls, tags: list[str]) -> list[str]:
+        cleaned = [tag.strip() for tag in tags if tag.strip()]
+        if any(len(tag) > 30 for tag in cleaned):
+            raise ValueError("emotion_tags의 각 항목은 최대 30자입니다.")
+        if any(not _EMOTION_TAG_PATTERN.fullmatch(tag) for tag in cleaned):
+            raise ValueError("emotion_tags에는 한글, 영문, 숫자, 공백만 사용할 수 있습니다.")
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError("emotion_tags에 중복된 값이 있습니다.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def require_record_content(self) -> "ReportEntry":
+        if not any((self.text, self.self_check, self.emotion_tags, self.voice_analysis)):
+            raise ValueError("기록에는 text, self_check, emotion_tags, voice_analysis 중 하나가 필요합니다.")
+        return self
+
+
+class ReportGenerateRequest(ReportSchema):
+
+    period: ReportPeriod
+    entries: list[ReportEntry] = Field(min_length=1, max_length=60)
+    comparison: ReportComparison | None = None
+
+    @model_validator(mode="after")
+    def validate_entries(self) -> "ReportGenerateRequest":
+        ids = [entry.id for entry in self.entries]
+        if len(ids) != len(set(ids)):
+            raise ValueError("entries의 id는 중복될 수 없습니다.")
+
+        outside_period = [
+            entry.id
+            for entry in self.entries
+            if not self.period.start_date <= entry.date <= self.period.end_date
+        ]
+        if outside_period:
+            raise ValueError("모든 entries의 date는 period 안에 있어야 합니다.")
+
+        total_text_length = sum(len(entry.text or "") for entry in self.entries)
+        if total_text_length > 15_000:
+            raise ValueError("entries의 text 총 길이는 최대 15,000자입니다.")
+        return self
+
+
+class ReportCoverage(ReportSchema):
+    entry_count: int = Field(ge=0)
+    days_with_entries: int = Field(ge=0)
+    text_entry_count: int = Field(ge=0)
+    self_check_entry_count: int = Field(ge=0)
+    included_voice_entry_count: int = Field(ge=0)
+    voice_comparison_available: bool
+    limitations: list[str]
+
+
+class VoiceReportMetrics(ReportSchema):
+    median_silence_ratio: float | None = Field(default=None, ge=0, le=1)
+    median_speaking_rate_words_per_second: float | None = Field(default=None, ge=0, le=20)
+    median_long_pause_count: float | None = Field(default=None, ge=0, le=100)
+    median_pitch_hz: float | None = Field(default=None, ge=0, le=500)
+
+
+class VoiceReportObservation(ReportSchema):
+    included_record_count: int = Field(ge=0)
+    comparison_available: bool
+    metrics: VoiceReportMetrics
+    summary: str = Field(min_length=1, max_length=500)
+    limitations: list[str]
+
+
+class ReportObservation(ReportSchema):
+    category: str = Field(min_length=1, max_length=40)
+    text: str = Field(min_length=1, max_length=350)
+    evidence_entry_ids: list[str] = Field(min_length=1, max_length=4)
+    confidence: Literal["supported", "limited"]
+
+
+class ReportContent(ReportSchema):
+    title: str = Field(min_length=1, max_length=60)
+    opening: str = Field(min_length=1, max_length=350)
+    observations: list[ReportObservation] = Field(max_length=3)
+    recurring_themes: list[str] = Field(max_length=5)
+    restorative_moments: list[str] = Field(max_length=3)
+    reflection_question: str = Field(min_length=1, max_length=150)
+    notice: str = REPORT_NOTICE
+
+
+class SupportResource(ReportSchema):
+    name: str
+    contact: str
+    description: str
+
+
+class ReportSafety(ReportSchema):
+    level: Literal["normal", "support"]
+    message: str | None = None
+    resources: list[SupportResource] = Field(default_factory=list)
+
+
+class ReportData(ReportSchema):
+    status: Literal["complete", "insufficient_data", "safety_support"]
+    generation_mode: Literal["llm", "fallback", "safety"]
+    period: ReportPeriod
+    coverage: ReportCoverage
+    report: ReportContent
+    voice_observation: VoiceReportObservation
+    safety: ReportSafety
+
+
+class ReportGenerateResponse(ReportSchema):
+    success: bool = True
+    message: str = "리포트가 생성되었습니다."
+    data: ReportData

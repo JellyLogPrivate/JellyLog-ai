@@ -1,0 +1,97 @@
+import io
+import math
+import shutil
+import subprocess
+import unittest
+import wave
+
+from app.services.voice_analysis_service import VoiceAnalysisError, VoiceAnalysisService
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is required for voice-analysis tests")
+class VoiceAnalysisServiceTests(unittest.TestCase):
+    SAMPLE_RATE = 16_000
+
+    def setUp(self) -> None:
+        self.service = VoiceAnalysisService(
+            max_duration_seconds=5,
+            sample_rate_hz=self.SAMPLE_RATE,
+            ffmpeg_binary="ffmpeg",
+            decode_timeout_seconds=10,
+        )
+
+    def _wav_bytes(self, samples: list[int]) -> bytes:
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(self.SAMPLE_RATE)
+            output.writeframes(b"".join(sample.to_bytes(2, "little", signed=True) for sample in samples))
+        return buffer.getvalue()
+
+    def _tone(self, frequency: int, seconds: float, amplitude: int = 10_000) -> list[int]:
+        return [
+            int(amplitude * math.sin(2 * math.pi * frequency * index / self.SAMPLE_RATE))
+            for index in range(int(self.SAMPLE_RATE * seconds))
+        ]
+
+    def test_analyzes_speech_pause_and_client_transcript(self) -> None:
+        samples = [0] * (self.SAMPLE_RATE // 2)
+        samples += self._tone(180, 1)
+        samples += [0] * int(self.SAMPLE_RATE * 0.8)
+        samples += self._tone(210, 1)
+
+        result = self.service.analyze(
+            self._wav_bytes(samples),
+            source_format="wav",
+            transcript="오늘은 조금 피곤했지만 점심은 맛있게 먹었어요",
+        )
+
+        self.assertEqual(result.quality, "good")
+        self.assertEqual(result.transcript_source, "client")
+        self.assertGreaterEqual(result.metrics.long_pause_count, 1)
+        self.assertIsNotNone(result.metrics.speaking_rate_words_per_second)
+        self.assertIsNotNone(result.metrics.pitch_median_hz)
+        self.assertGreater(result.metrics.pitch_median_hz, 150)
+        self.assertLess(result.metrics.pitch_median_hz, 240)
+
+    def test_silence_returns_insufficient_quality_not_server_error(self) -> None:
+        result = self.service.analyze(
+            self._wav_bytes([0] * self.SAMPLE_RATE),
+            source_format="wav",
+        )
+
+        self.assertEqual(result.quality, "insufficient")
+        self.assertEqual(result.metrics.speech_duration_seconds, 0)
+        self.assertIsNone(result.metrics.average_loudness_dbfs)
+        self.assertIsNone(result.metrics.pitch_median_hz)
+
+    def test_accepts_mp3_after_ffmpeg_normalization(self) -> None:
+        wav_content = self._wav_bytes(self._tone(180, 1))
+        converted = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-f", "mp3", "pipe:1"],
+            input=wav_content,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=True,
+        )
+
+        result = self.service.analyze(converted.stdout, source_format="mp3")
+
+        self.assertEqual(result.format, "mp3")
+        self.assertEqual(result.sample_rate_hz, self.SAMPLE_RATE)
+        self.assertGreater(result.metrics.speech_duration_seconds, 0.5)
+
+    def test_rejects_audio_longer_than_configured_limit(self) -> None:
+        content = self._wav_bytes(self._tone(180, 6))
+
+        with self.assertRaises(VoiceAnalysisError) as raised:
+            self.service.analyze(content, source_format="wav")
+
+        self.assertEqual(raised.exception.status_code, 413)
+
+    def test_rejects_invalid_audio(self) -> None:
+        with self.assertRaises(VoiceAnalysisError) as raised:
+            self.service.analyze(b"not an audio file", source_format="mp3")
+
+        self.assertEqual(raised.exception.status_code, 422)

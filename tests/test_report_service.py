@@ -1,0 +1,211 @@
+import asyncio
+import json
+import unittest
+
+from app.schemas.report_schema import ReportGenerateRequest
+from app.services.report_service import ReportService
+
+
+class FakeOllamaClient:
+    def __init__(self, content: str):
+        self.content = content
+        self.calls: list[dict] = []
+
+    async def chat(self, **kwargs):
+        self.calls.append(kwargs)
+        return {"message": {"content": self.content}}
+
+
+class ReportServiceTests(unittest.TestCase):
+    def _request(self, entries: list[dict], comparison: dict | None = None) -> ReportGenerateRequest:
+        payload = {
+            "period": {
+                "type": "monthly",
+                "start_date": "2026-08-01",
+                "end_date": "2026-08-31",
+                "label": "8월",
+            },
+            "entries": entries,
+        }
+        if comparison:
+            payload["comparison"] = comparison
+        return ReportGenerateRequest.model_validate(payload)
+
+    @staticmethod
+    def _voice_analysis() -> dict:
+        return {
+            "format": "m4a",
+            "sample_rate_hz": 16000,
+            "quality": "good",
+            "quality_notes": [],
+            "transcript_source": "client",
+            "metrics": {
+                "duration_seconds": 15.0,
+                "speech_duration_seconds": 11.2,
+                "silence_ratio": 0.25,
+                "long_pause_count": 1,
+                "long_pause_duration_seconds": 0.8,
+                "average_loudness_dbfs": -28.5,
+                "noise_floor_dbfs": -50.0,
+                "signal_to_noise_db": 21.5,
+                "clipping_ratio": 0.0,
+                "speaking_rate_words_per_second": 2.1,
+                "pitch_median_hz": 185.0,
+                "pitch_range_hz": 42.0,
+            },
+        }
+
+    def test_generates_structured_report_from_general_server_records(self) -> None:
+        llm_output = json.dumps(
+            {
+                "title": "피로와 숨 돌림이 함께 남은 8월",
+                "opening": "이번 기간에는 업무 뒤 피로에 관한 기록이 여러 번 남아 있었어요."
+                " 동료와 보낸 짧은 시간도 함께 기록됐어요.",
+                "observations": [
+                    {
+                        "category": "반복된 주제",
+                        "text": "업무가 길어진 날에 피로를 언급한 기록이 이어졌어요.",
+                        "evidence_entry_ids": ["entry-1", "entry-2"],
+                        "confidence": "supported",
+                    }
+                ],
+                "recurring_themes": ["업무", "피로"],
+                "restorative_moments": ["동료와 점심을 먹은 시간"],
+                "reflection_question": "이번 달에 잠깐이라도 숨이 놓였던 순간은 언제였어?",
+            },
+            ensure_ascii=False,
+        )
+        client = FakeOllamaClient(llm_output)
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = self._request(
+            [
+                {
+                    "id": "entry-1",
+                    "date": "2026-08-03",
+                    "text": "회의가 길어져서 퇴근 뒤에 많이 피곤했어요.",
+                    "emotion_tags": ["피로", "업무"],
+                    "self_check": {"mood": 2, "energy": 2},
+                    "voice_analysis": self._voice_analysis(),
+                },
+                {
+                    "id": "entry-2",
+                    "date": "2026-08-12",
+                    "text": "오늘도 일이 밀렸지만 동료와 점심을 먹으며 잠깐 웃었어요.",
+                    "emotion_tags": ["피로", "관계"],
+                    "self_check": {"mood": 3, "energy": 2},
+                    "voice_analysis": self._voice_analysis(),
+                },
+                {
+                    "id": "entry-3",
+                    "date": "2026-08-22",
+                    "text": "집에 와서 좋아하는 영상을 보면서 쉬었어요.",
+                    "emotion_tags": ["휴식"],
+                    "self_check": {"mood": 3, "energy": 3},
+                    "voice_analysis": self._voice_analysis(),
+                },
+            ],
+            comparison={
+                "period_label": "직전 4주",
+                "entry_count": 3,
+                "days_with_entries": 3,
+                "average_mood": 2.5,
+                "average_energy": 2.0,
+                "voice_baseline": {
+                    "good_sample_count": 3,
+                    "median_silence_ratio": 0.3,
+                    "median_speaking_rate_words_per_second": 2.0,
+                    "median_long_pause_count": 1.0,
+                },
+            },
+        )
+
+        result = asyncio.run(service.generate(request))
+
+        self.assertEqual(result.status, "complete")
+        self.assertEqual(result.generation_mode, "llm")
+        self.assertEqual(result.report.observations[0].evidence_entry_ids, ["entry-1", "entry-2"])
+        self.assertTrue(result.voice_observation.comparison_available)
+        self.assertEqual(len(client.calls), 1)
+        llm_context = client.calls[0]["messages"][1]["content"]
+        self.assertNotIn("pitch_median_hz", llm_context)
+        self.assertIn("entry-1", llm_context)
+
+    def test_returns_insufficient_data_without_calling_llm(self) -> None:
+        client = FakeOllamaClient("this should not be used")
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = self._request(
+            [
+                {
+                    "id": "entry-1",
+                    "date": "2026-08-03",
+                    "text": "오늘은 조금 피곤했어요.",
+                }
+            ]
+        )
+
+        result = asyncio.run(service.generate(request))
+
+        self.assertEqual(result.status, "insufficient_data")
+        self.assertEqual(result.generation_mode, "fallback")
+        self.assertEqual(client.calls, [])
+        self.assertIn("정보가 적어요", result.coverage.limitations[0])
+
+    def test_urgent_text_skips_llm_and_returns_support(self) -> None:
+        client = FakeOllamaClient("this should not be used")
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = self._request(
+            [
+                {
+                    "id": "entry-1",
+                    "date": "2026-08-03",
+                    "text": "오늘 죽고 싶고 방법을 정해 둔 것 같아요.",
+                }
+            ]
+        )
+
+        result = asyncio.run(service.generate(request))
+
+        self.assertEqual(result.status, "safety_support")
+        self.assertEqual(result.generation_mode, "safety")
+        self.assertEqual(result.safety.level, "support")
+        self.assertEqual(result.safety.resources[0].contact, "109")
+        self.assertEqual(client.calls, [])
+
+    def test_rejects_diagnostic_llm_output_and_uses_fallback(self) -> None:
+        llm_output = json.dumps(
+            {
+                "title": "우울증 진단 결과",
+                "opening": "진단이 필요해 보여요.",
+                "observations": [
+                    {
+                        "category": "기록",
+                        "text": "피곤하다고 적었어요.",
+                        "evidence_entry_ids": ["entry-1"],
+                        "confidence": "supported",
+                    }
+                ],
+                "recurring_themes": [],
+                "restorative_moments": [],
+                "reflection_question": "오늘은 어때?",
+            },
+            ensure_ascii=False,
+        )
+        client = FakeOllamaClient(llm_output)
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = self._request(
+            [
+                {"id": "entry-1", "date": "2026-08-01", "text": "조금 피곤했어요."},
+                {"id": "entry-2", "date": "2026-08-02", "text": "일이 많았어요."},
+                {"id": "entry-3", "date": "2026-08-03", "text": "집에서 쉬었어요."},
+            ]
+        )
+
+        result = asyncio.run(service.generate(request))
+
+        self.assertEqual(result.status, "complete")
+        self.assertEqual(result.generation_mode, "fallback")
+        self.assertNotIn("우울증", result.report.title)
+
+
+if __name__ == "__main__":
+    unittest.main()
