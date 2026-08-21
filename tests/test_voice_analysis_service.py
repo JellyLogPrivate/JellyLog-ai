@@ -95,3 +95,23 @@ class VoiceAnalysisServiceTests(unittest.TestCase):
             self.service.analyze(b"not an audio file", source_format="mp3")
 
         self.assertEqual(raised.exception.status_code, 422)
+
+    def test_excludes_implausible_transcript_speaking_rate(self) -> None:
+        result = self.service.analyze(
+            self._wav_bytes(self._tone(180, 1)),
+            source_format="wav",
+            transcript="단어 " * 2_500,
+        )
+
+        self.assertIsNone(result.metrics.speaking_rate_words_per_second)
+        self.assertEqual(result.quality, "low")
+        self.assertTrue(any("말하기 속도" in note for note in result.quality_notes))
+
+    def test_marks_a_nearly_constant_tone_as_low_quality(self) -> None:
+        result = self.service.analyze(
+            self._wav_bytes(self._tone(180, 2)),
+            source_format="wav",
+        )
+
+        self.assertEqual(result.quality, "low")
+        self.assertTrue(any("단일 음색" in note for note in result.quality_notes))

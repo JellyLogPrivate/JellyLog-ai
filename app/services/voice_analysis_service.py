@@ -23,6 +23,7 @@ class VoiceAnalysisService:
     LONG_PAUSE_SECONDS = 0.6
     MIN_PITCH_HZ = 75
     MAX_PITCH_HZ = 350
+    MAX_SPEAKING_RATE_WORDS_PER_SECOND = 10.0
 
     def __init__(
         self,
@@ -35,6 +36,7 @@ class VoiceAnalysisService:
         self._sample_rate_hz = sample_rate_hz
         self._ffmpeg_binary = ffmpeg_binary
         self._decode_timeout_seconds = decode_timeout_seconds
+        self._max_pcm_bytes = int((max_duration_seconds + 1) * sample_rate_hz * 2)
 
     def analyze(
         self,
@@ -99,12 +101,22 @@ class VoiceAnalysisService:
         )
         if speech_duration >= 0.5 and not pitch_values:
             notes.append("피치를 추정할 만큼 선명한 발화 구간이 부족합니다.")
+        elif pitch_range is not None and pitch_range < 5:
+            notes.append(
+                "피치 변화가 매우 적어 단일 음색일 수 있습니다. 사람 발화 여부가 확실하지 않아 비교 지표에서 제외했어요."
+            )
 
         cleaned_transcript = (transcript or "").strip()
         speaking_rate = None
         if cleaned_transcript and speech_duration >= 0.5:
             eojeol_count = len(cleaned_transcript.split())
-            speaking_rate = round(eojeol_count / speech_duration, 2) if eojeol_count else 0.0
+            calculated_rate = eojeol_count / speech_duration if eojeol_count else 0.0
+            if calculated_rate > self.MAX_SPEAKING_RATE_WORDS_PER_SECOND:
+                notes.append(
+                    "전사문 길이와 발화 길이가 크게 달라 말하기 속도 지표는 이번 분석에서 제외했어요."
+                )
+            else:
+                speaking_rate = round(calculated_rate, 2)
 
         quality = "insufficient" if speech_duration < 0.5 else ("low" if notes else "good")
         metrics = VoiceMetrics(
@@ -138,6 +150,8 @@ class VoiceAnalysisService:
             "-loglevel",
             "error",
             "-nostdin",
+            "-protocol_whitelist",
+            "pipe",
             "-i",
             "pipe:0",
             "-map",
@@ -158,13 +172,16 @@ class VoiceAnalysisService:
                 command,
                 input=content,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 check=False,
                 timeout=self._decode_timeout_seconds,
             )
         except FileNotFoundError as exc:
             logger.error("FFmpeg binary not found: %s", self._ffmpeg_binary)
             raise VoiceAnalysisError("음성 분석 서버에 FFmpeg가 설치되어 있지 않습니다.", status_code=503) from exc
+        except OSError as exc:
+            logger.error("FFmpeg could not be started: %s", exc)
+            raise VoiceAnalysisError("음성 분석 서버를 현재 사용할 수 없습니다.", status_code=503) from exc
         except subprocess.TimeoutExpired as exc:
             logger.warning("Audio decoding timed out after %.1fs", self._decode_timeout_seconds)
             raise VoiceAnalysisError("음성 파일을 처리하는 데 시간이 너무 오래 걸립니다.", status_code=408) from exc
@@ -172,6 +189,9 @@ class VoiceAnalysisService:
         if completed.returncode != 0 or not completed.stdout:
             logger.info("Audio decoding rejected (ffmpeg exit=%s)", completed.returncode)
             raise VoiceAnalysisError("지원하지 않거나 손상된 음성 파일입니다.")
+        if len(completed.stdout) > self._max_pcm_bytes:
+            logger.warning("Audio decoding exceeded the configured PCM byte budget.")
+            raise VoiceAnalysisError("음성 파일이 분석 가능한 길이를 초과했습니다.", status_code=413)
         if len(completed.stdout) % 2:
             raise VoiceAnalysisError("음성 파일을 정상적으로 변환하지 못했습니다.")
 

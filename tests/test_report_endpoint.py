@@ -24,7 +24,7 @@ class FakeOllamaClient:
                                 "confidence": "supported",
                             }
                         ],
-                        "recurring_themes": ["업무", "휴식"],
+                        "recurring_themes": [],
                         "restorative_moments": [],
                         "reflection_question": "이번 기간에 기억하고 싶은 순간은 무엇이야?",
                     },
@@ -68,6 +68,44 @@ class ReportEndpointTests(unittest.TestCase):
             response = client.post("/api/v1/reports/generate", json=payload)
 
         self.assertEqual(response.status_code, 422)
+
+    def test_rejects_invalid_nested_voice_metric_instead_of_returning_server_error(self) -> None:
+        payload = {
+            "period": {"type": "monthly", "start_date": "2026-08-01", "end_date": "2026-08-31"},
+            "entries": [
+                {
+                    "id": "entry-1",
+                    "date": "2026-08-02",
+                    "text": "회의가 길어서 피곤했어요.",
+                    "voice_analysis": {
+                        "format": "m4a",
+                        "sample_rate_hz": 16000,
+                        "quality": "good",
+                        "quality_notes": [],
+                        "transcript_source": "client",
+                        "metrics": {
+                            "duration_seconds": 15,
+                            "speech_duration_seconds": 11,
+                            "silence_ratio": 0.25,
+                            "long_pause_count": 1,
+                            "long_pause_duration_seconds": 0.8,
+                            "average_loudness_dbfs": -28,
+                            "noise_floor_dbfs": -50,
+                            "signal_to_noise_db": 22,
+                            "clipping_ratio": 0,
+                            "speaking_rate_words_per_second": 2,
+                            "pitch_median_hz": 999,
+                            "pitch_range_hz": 42
+                        }
+                    }
+                }
+            ]
+        }
+
+        with TestClient(app) as client:
+            response = client.post("/api/v1/reports/generate", json=payload)
+
+        self.assertEqual(response.status_code, 422, response.text)
 
 
 if __name__ == "__main__":

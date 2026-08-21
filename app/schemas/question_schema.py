@@ -1,13 +1,31 @@
-from typing import Optional
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class DailyQuestionRequest(BaseModel):
-    user_name: str = Field(..., min_length=1, max_length=20, description="사용자 이름", example="서연")
-    category: str = Field(default="휴식", max_length=20, description="질문 카테고리", example="휴식")
-    time_zone: str = Field(default="22시 (밤)", max_length=20, description="현재 시간대", example="22시 (밤)")
-    past_context: Optional[str] = Field(default="", max_length=300, description="이전 대화 맥락", example="어제 야근함")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    user_name: str = Field(..., min_length=1, max_length=20, description="사용자 이름", examples=["서연"])
+    category: str = Field(default="휴식", min_length=1, max_length=20, description="질문 카테고리", examples=["휴식"])
+    time_zone: str = Field(default="22시 (밤)", min_length=1, max_length=20, description="현재 시간대", examples=["22시 (밤)"])
+    past_context: str | None = Field(default="", max_length=300, description="이전 대화 맥락", examples=["어제 야근함"])
+
+
+class QuestionSupportResource(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    name: str
+    contact: str
+    description: str
+
+
+class QuestionSafety(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    level: Literal["normal", "support"] = "normal"
+    message: str | None = None
+    resources: list[QuestionSupportResource] = Field(default_factory=list)
 
 
 class DailyQuestionData(BaseModel):
@@ -15,6 +33,13 @@ class DailyQuestionData(BaseModel):
     category: str
     time_zone: str
     question: str
+    generation_mode: Literal["llm", "fallback", "safety"] = Field(
+        description="llm은 모델 생성, fallback은 기본 질문, safety는 지원 우선 질문임"
+    )
+    safety: QuestionSafety = Field(
+        default_factory=QuestionSafety,
+        description="safety 모드일 때 일반 서버가 즉시 표시해야 하는 도움 정보임",
+    )
 
 
 class DailyQuestionResponse(BaseModel):

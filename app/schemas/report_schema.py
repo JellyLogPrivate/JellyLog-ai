@@ -10,6 +10,7 @@ from app.schemas.voice_schema import VoiceAnalysisData
 
 
 _EMOTION_TAG_PATTERN = re.compile(r"^[가-힣A-Za-z0-9 ]+$")
+_ENTRY_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]+$")
 
 
 REPORT_NOTICE = (
@@ -58,8 +59,8 @@ class VoiceBaseline(ReportSchema):
 
     good_sample_count: int = Field(ge=0, le=60)
     median_silence_ratio: float | None = Field(default=None, ge=0, le=1)
-    median_speaking_rate_words_per_second: float | None = Field(default=None, ge=0, le=20)
-    median_long_pause_count: float | None = Field(default=None, ge=0, le=100)
+    median_speaking_rate_words_per_second: float | None = Field(default=None, ge=0, le=10)
+    median_long_pause_count: float | None = Field(default=None, ge=0, le=10_000)
 
 
 class ReportComparison(ReportSchema):
@@ -74,13 +75,13 @@ class ReportComparison(ReportSchema):
 
 class ReportEntry(ReportSchema):
 
-    id: str = Field(min_length=1, max_length=120, description="일반 서버가 발급한 불투명한 기록 식별자")
+    id: str = Field(min_length=1, max_length=64, description="일반 서버가 발급한 불투명한 기록 식별자")
     date: date
     source: Literal["daily_answer", "chat", "voice"] = "daily_answer"
-    question: str | None = Field(default=None, max_length=500)
+    question: str | None = Field(default=None, max_length=300)
     text: str | None = Field(default=None, max_length=1_500)
     self_check: SelfCheck | None = None
-    emotion_tags: list[str] = Field(default_factory=list, max_length=10)
+    emotion_tags: list[str] = Field(default_factory=list, max_length=5)
     voice_analysis: VoiceAnalysisData | None = Field(
         default=None,
         description="POST /voice/analyze 응답의 data 객체. 원본 음성은 보내지 않습니다.",
@@ -97,6 +98,13 @@ class ReportEntry(ReportSchema):
         if len(set(cleaned)) != len(cleaned):
             raise ValueError("emotion_tags에 중복된 값이 있습니다.")
         return cleaned
+
+    @field_validator("id")
+    @classmethod
+    def validate_id(cls, value: str) -> str:
+        if not _ENTRY_ID_PATTERN.fullmatch(value):
+            raise ValueError("id에는 영문, 숫자, ., _, :, - 만 사용할 수 있습니다.")
+        return value
 
     @model_validator(mode="after")
     def require_record_content(self) -> "ReportEntry":
@@ -128,6 +136,12 @@ class ReportGenerateRequest(ReportSchema):
         total_text_length = sum(len(entry.text or "") for entry in self.entries)
         if total_text_length > 15_000:
             raise ValueError("entries의 text 총 길이는 최대 15,000자입니다.")
+        total_question_length = sum(len(entry.question or "") for entry in self.entries)
+        if total_question_length > 5_000:
+            raise ValueError("entries의 question 총 길이는 최대 5,000자입니다.")
+        total_tag_length = sum(len(tag) for entry in self.entries for tag in entry.emotion_tags)
+        if total_tag_length > 5_000:
+            raise ValueError("entries의 emotion_tags 총 길이는 최대 5,000자입니다.")
         return self
 
 
@@ -143,9 +157,9 @@ class ReportCoverage(ReportSchema):
 
 class VoiceReportMetrics(ReportSchema):
     median_silence_ratio: float | None = Field(default=None, ge=0, le=1)
-    median_speaking_rate_words_per_second: float | None = Field(default=None, ge=0, le=20)
-    median_long_pause_count: float | None = Field(default=None, ge=0, le=100)
-    median_pitch_hz: float | None = Field(default=None, ge=0, le=500)
+    median_speaking_rate_words_per_second: float | None = Field(default=None, ge=0, le=10)
+    median_long_pause_count: float | None = Field(default=None, ge=0, le=10_000)
+    median_pitch_hz: float | None = Field(default=None, ge=50, le=500)
 
 
 class VoiceReportObservation(ReportSchema):
@@ -162,15 +176,48 @@ class ReportObservation(ReportSchema):
     evidence_entry_ids: list[str] = Field(min_length=1, max_length=4)
     confidence: Literal["supported", "limited"]
 
+    @field_validator("evidence_entry_ids")
+    @classmethod
+    def validate_evidence_entry_ids(cls, values: list[str]) -> list[str]:
+        if len(values) != len(set(values)):
+            raise ValueError("evidence_entry_ids에는 중복된 값이 있을 수 없습니다.")
+        if any(len(value) > 64 or not _ENTRY_ID_PATTERN.fullmatch(value) for value in values):
+            raise ValueError("evidence_entry_ids 형식이 올바르지 않습니다.")
+        return values
+
+
+class ReportEvidenceItem(ReportSchema):
+    text: str = Field(min_length=1, max_length=100)
+    evidence_entry_ids: list[str] = Field(min_length=1, max_length=4)
+
+    @field_validator("evidence_entry_ids")
+    @classmethod
+    def validate_evidence_entry_ids(cls, values: list[str]) -> list[str]:
+        if len(values) != len(set(values)):
+            raise ValueError("evidence_entry_ids에는 중복된 값이 있을 수 없습니다.")
+        if any(len(value) > 64 or not _ENTRY_ID_PATTERN.fullmatch(value) for value in values):
+            raise ValueError("evidence_entry_ids 형식이 올바르지 않습니다.")
+        return values
+
+
+class RecurringTheme(ReportEvidenceItem):
+    evidence_entry_ids: list[str] = Field(min_length=2, max_length=4)
+
 
 class ReportContent(ReportSchema):
     title: str = Field(min_length=1, max_length=60)
     opening: str = Field(min_length=1, max_length=350)
     observations: list[ReportObservation] = Field(max_length=3)
-    recurring_themes: list[str] = Field(max_length=5)
-    restorative_moments: list[str] = Field(max_length=3)
+    recurring_themes: list[RecurringTheme] = Field(max_length=5)
+    restorative_moments: list[ReportEvidenceItem] = Field(max_length=3)
     reflection_question: str = Field(min_length=1, max_length=150)
     notice: str = REPORT_NOTICE
+
+
+class GeneratedReportContent(ReportContent):
+    """Stricter contract used only for LLM output when text records are sufficient."""
+
+    observations: list[ReportObservation] = Field(min_length=1, max_length=3)
 
 
 class SupportResource(ReportSchema):

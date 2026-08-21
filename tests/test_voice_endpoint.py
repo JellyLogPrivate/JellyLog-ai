@@ -47,3 +47,13 @@ class VoiceEndpointTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 415)
+
+    def test_accepts_content_type_parameters(self) -> None:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/v1/voice/analyze",
+                files={"audio": ("answer", self._wav_bytes(), "audio/webm; codecs=opus")},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["data"]["format"], "webm")

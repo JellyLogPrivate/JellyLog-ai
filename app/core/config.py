@@ -1,27 +1,165 @@
 import os
 
 
+def _int_env(name: str, default: int, *, minimum: int, maximum: int) -> int:
+    raw_value = os.getenv(name, str(default))
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise RuntimeError(f"{name}은(는) 정수여야 합니다.") from exc
+    if not minimum <= value <= maximum:
+        raise RuntimeError(f"{name}은(는) {minimum}~{maximum} 범위여야 합니다.")
+    return value
+
+
+def _float_env(name: str, default: float, *, minimum: float, maximum: float) -> float:
+    raw_value = os.getenv(name, str(default))
+    try:
+        value = float(raw_value)
+    except ValueError as exc:
+        raise RuntimeError(f"{name}은(는) 숫자여야 합니다.") from exc
+    if not minimum <= value <= maximum:
+        raise RuntimeError(f"{name}은(는) {minimum}~{maximum} 범위여야 합니다.")
+    return value
+
+
 class Settings:
     PROJECT_NAME: str = "JellyLog AI Server"
     VERSION: str = "1.0.0"
+    # A missing deployment setting must not silently start an unauthenticated API.
+    APP_ENV: str = os.getenv("APP_ENV", "production").strip().lower()
 
-    OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "gemma4:e4b-it-qat")
-    OLLAMA_HOST: str = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+    OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "gemma4:e4b-it-qat").strip()
+    OLLAMA_HOST: str = os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
 
-    OLLAMA_TIMEOUT: float = float(os.getenv("OLLAMA_TIMEOUT", "8.0"))
-    REPORT_OLLAMA_TIMEOUT: float = float(os.getenv("REPORT_OLLAMA_TIMEOUT", "15.0"))
+    OLLAMA_TIMEOUT: float = _float_env("OLLAMA_TIMEOUT", 8.0, minimum=1.0, maximum=120.0)
+    REPORT_OLLAMA_TIMEOUT: float = _float_env("REPORT_OLLAMA_TIMEOUT", 15.0, minimum=1.0, maximum=180.0)
+    LLM_QUEUE_TIMEOUT_SECONDS: float = _float_env("LLM_QUEUE_TIMEOUT_SECONDS", 2.0, minimum=0.1, maximum=30.0)
+    MAX_CONCURRENT_LLM_CALLS: int = _int_env("MAX_CONCURRENT_LLM_CALLS", 2, minimum=1, maximum=16)
+    MAX_GENERATION_RETRIES: int = _int_env("MAX_GENERATION_RETRIES", 3, minimum=1, maximum=5)
+    MAX_REPORT_GENERATION_RETRIES: int = _int_env("MAX_REPORT_GENERATION_RETRIES", 1, minimum=1, maximum=3)
 
-    MAX_CONCURRENT_LLM_CALLS: int = int(os.getenv("MAX_CONCURRENT_LLM_CALLS", "2"))
+    MAX_AUDIO_UPLOAD_BYTES: int = _int_env(
+        "MAX_AUDIO_UPLOAD_BYTES",
+        10 * 1024 * 1024,
+        minimum=1_024,
+        maximum=25 * 1024 * 1024,
+    )
+    MAX_AUDIO_DURATION_SECONDS: float = _float_env(
+        "MAX_AUDIO_DURATION_SECONDS",
+        180.0,
+        minimum=0.3,
+        maximum=600.0,
+    )
+    AUDIO_ANALYSIS_SAMPLE_RATE_HZ: int = _int_env(
+        "AUDIO_ANALYSIS_SAMPLE_RATE_HZ",
+        16_000,
+        minimum=8_000,
+        maximum=48_000,
+    )
+    AUDIO_ANALYSIS_TIMEOUT_SECONDS: float = _float_env(
+        "AUDIO_ANALYSIS_TIMEOUT_SECONDS",
+        20.0,
+        minimum=1.0,
+        maximum=120.0,
+    )
+    AUDIO_UPLOAD_TIMEOUT_SECONDS: float = _float_env(
+        "AUDIO_UPLOAD_TIMEOUT_SECONDS",
+        30.0,
+        minimum=1.0,
+        maximum=300.0,
+    )
+    AUDIO_QUEUE_TIMEOUT_SECONDS: float = _float_env(
+        "AUDIO_QUEUE_TIMEOUT_SECONDS",
+        3.0,
+        minimum=0.1,
+        maximum=30.0,
+    )
+    MAX_CONCURRENT_AUDIO_ANALYSES: int = _int_env(
+        "MAX_CONCURRENT_AUDIO_ANALYSES",
+        2,
+        minimum=1,
+        maximum=8,
+    )
+    MAX_CONCURRENT_VOICE_REQUESTS: int = _int_env(
+        "MAX_CONCURRENT_VOICE_REQUESTS",
+        2,
+        minimum=1,
+        maximum=16,
+    )
+    FFMPEG_BINARY: str = os.getenv("FFMPEG_BINARY", "ffmpeg").strip()
+    MAX_DECODED_PCM_BYTES: int = int(
+        (MAX_AUDIO_DURATION_SECONDS + 1) * AUDIO_ANALYSIS_SAMPLE_RATE_HZ * 2
+    )
 
-    MAX_GENERATION_RETRIES: int = int(os.getenv("MAX_GENERATION_RETRIES", "3"))
-    MAX_REPORT_GENERATION_RETRIES: int = int(os.getenv("MAX_REPORT_GENERATION_RETRIES", "1"))
+    MAX_QUESTION_REQUEST_BYTES: int = _int_env(
+        "MAX_QUESTION_REQUEST_BYTES",
+        16 * 1024,
+        minimum=1_024,
+        maximum=128 * 1024,
+    )
+    MAX_CONVERSATION_REQUEST_BYTES: int = _int_env(
+        "MAX_CONVERSATION_REQUEST_BYTES",
+        48 * 1024,
+        minimum=4 * 1024,
+        maximum=256 * 1024,
+    )
+    MAX_CONVERSATION_CONTEXT_CHARS: int = _int_env(
+        "MAX_CONVERSATION_CONTEXT_CHARS",
+        8_000,
+        minimum=1_000,
+        maximum=32_000,
+    )
+    API_BODY_TIMEOUT_SECONDS: float = _float_env(
+        "API_BODY_TIMEOUT_SECONDS",
+        15.0,
+        minimum=1.0,
+        maximum=120.0,
+    )
+    MAX_REPORT_REQUEST_BYTES: int = _int_env(
+        "MAX_REPORT_REQUEST_BYTES",
+        256 * 1024,
+        minimum=8 * 1024,
+        maximum=2 * 1024 * 1024,
+    )
+    MAX_REPORT_LLM_CONTEXT_CHARS: int = _int_env(
+        "MAX_REPORT_LLM_CONTEXT_CHARS",
+        24_000,
+        minimum=4_000,
+        maximum=100_000,
+    )
+    MAX_VOICE_REQUEST_BYTES: int = MAX_AUDIO_UPLOAD_BYTES + _int_env(
+        "VOICE_MULTIPART_OVERHEAD_BYTES",
+        256 * 1024,
+        minimum=4 * 1024,
+        maximum=2 * 1024 * 1024,
+    )
 
-    MAX_AUDIO_UPLOAD_BYTES: int = int(os.getenv("MAX_AUDIO_UPLOAD_BYTES", str(10 * 1024 * 1024)))
-    MAX_AUDIO_DURATION_SECONDS: float = float(os.getenv("MAX_AUDIO_DURATION_SECONDS", "180"))
-    AUDIO_ANALYSIS_SAMPLE_RATE_HZ: int = int(os.getenv("AUDIO_ANALYSIS_SAMPLE_RATE_HZ", "16000"))
-    AUDIO_ANALYSIS_TIMEOUT_SECONDS: float = float(os.getenv("AUDIO_ANALYSIS_TIMEOUT_SECONDS", "20"))
-    MAX_CONCURRENT_AUDIO_ANALYSES: int = int(os.getenv("MAX_CONCURRENT_AUDIO_ANALYSES", "2"))
-    FFMPEG_BINARY: str = os.getenv("FFMPEG_BINARY", "ffmpeg")
+    INTERNAL_API_KEY: str | None = os.getenv("INTERNAL_API_KEY", "").strip() or None
+
+    def __init__(self) -> None:
+        if self.APP_ENV not in {"local", "development", "staging", "production"}:
+            raise RuntimeError("APP_ENV는 local, development, staging, production 중 하나여야 합니다.")
+        if not self.OLLAMA_MODEL:
+            raise RuntimeError("OLLAMA_MODEL은 비워둘 수 없습니다.")
+        if not self.OLLAMA_HOST:
+            raise RuntimeError("OLLAMA_HOST는 비워둘 수 없습니다.")
+        if not self.FFMPEG_BINARY:
+            raise RuntimeError("FFMPEG_BINARY는 비워둘 수 없습니다.")
+        if self.INTERNAL_API_KEY is not None:
+            try:
+                self.INTERNAL_API_KEY.encode("ascii")
+            except UnicodeEncodeError as exc:
+                raise RuntimeError("INTERNAL_API_KEY는 ASCII 문자로 설정해야 합니다.") from exc
+            if len(self.INTERNAL_API_KEY) < 16:
+                raise RuntimeError("INTERNAL_API_KEY는 16자 이상으로 설정해야 합니다.")
+        if self.MAX_DECODED_PCM_BYTES > 20 * 1024 * 1024:
+            raise RuntimeError(
+                "MAX_AUDIO_DURATION_SECONDS와 AUDIO_ANALYSIS_SAMPLE_RATE_HZ 조합은 "
+                "디코딩 PCM 20MB 이하여야 합니다."
+            )
+        if self.APP_ENV != "local" and self.INTERNAL_API_KEY is None:
+            raise RuntimeError("local이 아닌 환경에서는 INTERNAL_API_KEY가 필요합니다.")
 
 
 settings = Settings()

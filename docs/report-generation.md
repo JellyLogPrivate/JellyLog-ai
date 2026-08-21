@@ -1,7 +1,13 @@
-`POST /api/v1/reports/generate`는 일반 서버가 전달한 데이터를 바탕으로 회고 리포트 생성.
+# 리포트 생성 API
 
+## 요청
 
-## 요청 예시
+```http
+POST /api/v1/reports/generate
+Content-Type: application/json
+```
+
+`INTERNAL_API_KEY`를 설정한 서버는 `X-AI-Server-Key: <internal-api-key>` 헤더 필요함.
 
 ```json
 {
@@ -59,41 +65,73 @@
 }
 ```
 
-## 제한 및 검증
+`entries`는 1~60개임. 텍스트는 기록당 1,500자, 전체 15,000자까지 가능함. `id`는 중복 불가하며 영문·숫자·`.`, `_`, `:`, `-`만 사용함. 기간은 최대 31일이고 모든 기록 날짜가 기간 안에 있어야 함. 원본 음성은 보내지 않고 음성 분석 API의 `data`만 전달함.
 
-- 기간: 최대 31일, `weekly`는 최대 7일
-- 기록: 1~60개
-- 기록 1개당 텍스트: 최대 1,500자
-- 전체 텍스트: 최대 15,000자
-- 모든 기록의 날짜는 `period` 안에 있어야 하며 ID는 중복될 수 없음.
-- `self_check.mood`, `self_check.energy`는 사용자가 직접 선택한 1~5점 값. 음성이나 텍스트에서 추론하지 않음.
+## 응답
 
-`voice_analysis.quality == "good"`인 기록만 음성 집계에 포함. 음성 수치 요약은 리포트 본문과 분리해 반환하며, 감정·우울·위험 신호를 판단하는 지표로 사용하지 않음.
-
-## 응답 동작
-
-`data.status` 값은 아래 중 하나입니다.
-
-- `complete`: 텍스트 기록이 충분합니다. 모델이 검증된 리포트를 만들거나 안전한 기본 리포트를 반환.
-- `insufficient_data`: 텍스트 기록이 3개 미만입니다. 변화 추이를 단정하지 않는 제한적인 기본 요약을 반환.
-- `safety_support`: 전달된 텍스트에서 긴급한 자해·자살 의도 표현이 확인됐습니다. 모델을 호출하지 않고 즉시 도움 안내를 우선 반환.
-
-`generation_mode`는 `llm`, `fallback`, `safety` 중 하나입니다.
-
-일반 리포트에는 아래 안내 문구가 항상 포함됩.
-
-> 이 리포트는 사용자가 남긴 기록을 돌아보기 위한 참고용 요약이며, 정신건강 상태를 진단하거나 판단하지 않습니다.
-
-`safety_support` 응답에는 자살예방 상담전화(`109`)와 긴급 도움(`112` 또는 `119`)을 포함. 이 리포트 단계의 검사는 보조 수단이므로, 일반 서버는 사용자가 기록을 저장하는 시점에도 별도의 실시간 안전 처리 흐름을 운영함..
-
-## 설정값
-
-- `REPORT_OLLAMA_TIMEOUT`: 리포트 LLM 제한 시간(초), 기본값 `15`
-- `MAX_REPORT_GENERATION_RETRIES`: 유효한 출력 재시도 횟수, 기본값 `1`
-- `OLLAMA_MODEL`: 기본값 `gemma4:e4b-it-qat`
-
-## 로컬 검증
-
-```bash
-venv/bin/python -m unittest tests.test_report_service tests.test_report_endpoint -v
+```json
+{
+  "success": true,
+  "message": "리포트가 생성되었습니다.",
+  "data": {
+    "status": "complete",
+    "generation_mode": "llm",
+    "period": {
+      "type": "monthly",
+      "start_date": "2026-08-01",
+      "end_date": "2026-08-31",
+      "label": "8월"
+    },
+    "coverage": {
+      "entry_count": 3,
+      "days_with_entries": 3,
+      "text_entry_count": 3,
+      "self_check_entry_count": 2,
+      "included_voice_entry_count": 1,
+      "voice_comparison_available": false,
+      "limitations": []
+    },
+    "report": {
+      "title": "기록을 돌아본 8월",
+      "opening": "이번 기간에 남긴 기록을 차분히 정리했어요.",
+      "observations": [
+        {
+          "category": "기록 흐름",
+          "text": "업무 뒤 피로를 언급한 기록이 이어졌어요.",
+          "evidence_entry_ids": ["opaque-record-001"],
+          "confidence": "limited"
+        }
+      ],
+      "recurring_themes": [],
+      "restorative_moments": [],
+      "reflection_question": "이번 기간에 잠깐 숨이 놓였던 순간은 언제였어?",
+      "notice": "이 리포트는 사용자가 남긴 기록을 돌아보기 위한 참고용 요약이며, 정신건강 상태를 진단하거나 판단하지 않습니다."
+    },
+    "voice_observation": {
+      "included_record_count": 1,
+      "comparison_available": false,
+      "metrics": {
+        "median_silence_ratio": 0.25,
+        "median_speaking_rate_words_per_second": 2.1,
+        "median_long_pause_count": 1.0,
+        "median_pitch_hz": 185.0
+      },
+      "summary": "분석 가능한 음성 기록이 1건 있어요. 기간별 변화를 말하기에는 비슷한 환경의 녹음이 조금 더 필요해요.",
+      "limitations": ["음성 지표는 녹음 환경과 개인차의 영향을 받으며, 감정이나 건강 상태를 판단하는 근거가 아닙니다."]
+    },
+    "safety": {
+      "level": "normal",
+      "message": null,
+      "resources": []
+    }
+  }
+}
 ```
+
+`status`는 `complete`, `insufficient_data`, `safety_support` 중 하나임. `generation_mode`는 `llm`, `fallback`, `safety` 중 하나임. `safety_support`는 안전 관련 표현을 감지한 경우이며 모델을 호출하지 않고 도움 안내를 우선 반환함.
+
+`recurring_themes` 항목은 서로 다른 2개 이상 기록 ID가 근거로 확인될 때만 반환함. `restorative_moments`는 단일 기록 근거도 가능함.
+
+`voice_analysis.quality == "good"`인 기록만 음성 집계 후보임. 음성 수치는 감정·건강 상태를 판단하는 근거가 아님.
+
+오류는 `{ "detail": "..." }` 형식으로 반환함. 요청 형식 오류는 `422`, 인증 실패는 `401`, 본문 초과는 `413`임.
