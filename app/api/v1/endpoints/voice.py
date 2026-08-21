@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from pathlib import Path
 from typing import Annotated
 
@@ -10,6 +11,7 @@ from app.schemas.voice_schema import VoiceAnalysisResponse
 from app.services.voice_analysis_service import VoiceAnalysisError, VoiceAnalysisService
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 SUPPORTED_SUFFIXES = {".wav", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".webm"}
 SUPPORTED_CONTENT_TYPES = {
@@ -29,12 +31,44 @@ SUPPORTED_CONTENT_TYPES = {
     "application/ogg",
 }
 
+CONTENT_TYPE_FORMATS = {
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/mpeg": "mp3",
+    "audio/mp4": "m4a",
+    "audio/m4a": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/aac": "aac",
+    "audio/x-aac": "aac",
+    "audio/ogg": "ogg",
+    "application/ogg": "ogg",
+    "audio/opus": "opus",
+    "audio/webm": "webm",
+    "video/webm": "webm",
+}
+
+
+def _normalized_content_type(audio: UploadFile) -> str:
+    return (audio.content_type or "").split(";", 1)[0].strip().lower()
+
 
 def _source_format(audio: UploadFile) -> str:
     suffix = Path(audio.filename or "").suffix.lower().lstrip(".")
-    if suffix:
+    if f".{suffix}" in SUPPORTED_SUFFIXES:
         return suffix
-    return (audio.content_type or "unknown").split("/")[-1]
+    return CONTENT_TYPE_FORMATS.get(_normalized_content_type(audio), "unknown")
+
+
+def _release_after_background_analysis(task: asyncio.Task, semaphore: asyncio.Semaphore) -> None:
+    try:
+        task.result()
+    except BaseException:
+        # The request has already received a timeout/cancellation response. Consume the
+        # exception so it does not become an unhandled-task warning.
+        pass
+    finally:
+        semaphore.release()
 
 
 @router.post("/analyze", response_model=VoiceAnalysisResponse)
@@ -44,9 +78,10 @@ async def analyze_voice(
     transcript: Annotated[str | None, Form(max_length=5_000)] = None,
     voice_analysis_service: VoiceAnalysisService = Depends(get_voice_analysis_service),
 ):
-    """Analyze audio features in memory; the API never stores the raw upload."""
+    """Analyze audio features in memory; the API does not persist the raw upload."""
     suffix = Path(audio.filename or "").suffix.lower()
-    if suffix not in SUPPORTED_SUFFIXES and audio.content_type not in SUPPORTED_CONTENT_TYPES:
+    content_type = _normalized_content_type(audio)
+    if suffix not in SUPPORTED_SUFFIXES and content_type not in SUPPORTED_CONTENT_TYPES:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail="WAV, MP3, M4A, AAC, OGG, OPUS 또는 WebM 음성 파일만 지원합니다.",
@@ -64,23 +99,58 @@ async def analyze_voice(
     if not content:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="빈 음성 파일입니다.")
 
+    semaphore: asyncio.Semaphore = request.app.state.voice_analysis_semaphore
     try:
-        async with request.app.state.voice_analysis_semaphore:
-            data = await asyncio.wait_for(
-                asyncio.to_thread(
-                    voice_analysis_service.analyze,
-                    content,
-                    _source_format(audio),
-                    transcript,
-                ),
-                timeout=settings.AUDIO_ANALYSIS_TIMEOUT_SECONDS + 1,
-            )
+        await asyncio.wait_for(
+            semaphore.acquire(), timeout=settings.AUDIO_QUEUE_TIMEOUT_SECONDS
+        )
     except asyncio.TimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="음성 분석 요청이 많습니다. 잠시 후 다시 시도해 주세요.",
+        ) from exc
+
+    worker = asyncio.create_task(
+        asyncio.to_thread(
+            voice_analysis_service.analyze,
+            content,
+            _source_format(audio),
+            transcript,
+        )
+    )
+    release_in_finally = True
+    try:
+        data = await asyncio.wait_for(
+            asyncio.shield(worker), timeout=settings.AUDIO_ANALYSIS_TIMEOUT_SECONDS + 1
+        )
+    except asyncio.TimeoutError as exc:
+        # A Python worker thread cannot be safely cancelled. Keep its semaphore slot
+        # reserved until it actually exits, so timeouts cannot bypass concurrency caps.
+        worker.add_done_callback(
+            lambda task: _release_after_background_analysis(task, semaphore)
+        )
+        release_in_finally = False
         raise HTTPException(
             status_code=status.HTTP_408_REQUEST_TIMEOUT,
             detail="음성 분석 시간이 초과되었습니다. 더 짧은 녹음으로 다시 시도해 주세요.",
         ) from exc
+    except asyncio.CancelledError:
+        if not worker.done():
+            worker.add_done_callback(
+                lambda task: _release_after_background_analysis(task, semaphore)
+            )
+            release_in_finally = False
+        raise
     except VoiceAnalysisError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Voice analysis failed unexpectedly.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="음성 분석을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+        ) from exc
+    finally:
+        if release_in_finally:
+            semaphore.release()
 
     return VoiceAnalysisResponse(data=data)
