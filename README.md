@@ -123,3 +123,4 @@ APP_ENV=local venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v
 - [이어서 대화 API](docs/follow-up-conversation.md)
 - [음성 분석 API](docs/voice-analysis.md)
 - [리포트 생성 API](docs/report-generation.md)
+- [AWS 배포 설정](docs/aws-deployment.md)
