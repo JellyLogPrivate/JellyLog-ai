@@ -30,7 +30,6 @@ def get_report_service(request: Request) -> ReportService:
 def require_internal_api_key(
     x_ai_server_key: Annotated[str | None, Header()] = None,
 ) -> None:
-    """Require an internal service key only when deployment configured one."""
     if settings.INTERNAL_API_KEY is None:
         return
     if x_ai_server_key is None:

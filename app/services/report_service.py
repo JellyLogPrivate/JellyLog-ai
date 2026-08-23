@@ -191,6 +191,7 @@ class ReportService:
                         "top_p": 0.85,
                         "repeat_penalty": 1.08,
                         "num_predict": 512,
+                        "num_ctx": settings.REPORT_OLLAMA_NUM_CTX,
                     },
                 ),
                 timeout=settings.REPORT_OLLAMA_TIMEOUT,

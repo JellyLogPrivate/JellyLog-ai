@@ -19,10 +19,6 @@ from app.services.safety import SafetySignal, compact_text, detect_safety_signal
 
 logger = logging.getLogger(__name__)
 
-
-# A generated daily question must never introduce a safety topic or turn into
-# medical/lifestyle advice.  The input safety gate handles user-provided context;
-# this separate output gate handles an unexpected model completion.
 _QUESTION_RISK_TERMS = (
     "자살",
     "자해",
@@ -176,6 +172,7 @@ class QuestionService:
                         'top_p': 0.9,
                         'repeat_penalty': 1.1,
                         'num_predict': num_predict,
+                        'num_ctx': settings.QUESTION_OLLAMA_NUM_CTX,
                         'stop': stop,
                     },
                 ),

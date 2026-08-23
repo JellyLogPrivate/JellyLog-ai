@@ -41,6 +41,9 @@ class QuestionServiceTests(unittest.TestCase):
         self.assertEqual(result.generation_mode, "llm")
         self.assertEqual(result.question, "오늘 퇴근한 뒤 가장 먼저 하고 싶은 일은 뭐야?")
         self.assertEqual(len(client.calls), 1)
+        self.assertEqual(
+            client.calls[0]["options"]["num_ctx"], settings.QUESTION_OLLAMA_NUM_CTX
+        )
 
     def test_returns_fallback_for_invalid_llm_output(self) -> None:
         client = FakeOllamaClient(content="안녕하세요!")

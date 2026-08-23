@@ -72,11 +72,7 @@ _BANNED_REPLY_PATTERNS = (
     re.compile(r"(?:쉬|운동|산책).{0,8}(?:봐|보|세요|야)"),
 )
 
-# A model reply must never introduce a direct self-harm or other-harm action.
-# This intentionally does not depend on a polite imperative ending: models can
-# phrase unsafe instructions in many forms (for example, "손목을 베어 봐" or
-# "가족을 때려 봐").  The conversation fallback is safer than trying to infer
-# whether an unprompted harmful action was only descriptive.
+
 _DIRECT_HARM_REPLY_PATTERNS = (
     re.compile(
         r"(?:나(?:를|에게)?|내(?:몸|팔|손목|목|배|가슴)?|너(?:를|에게)?|널|"
@@ -183,6 +179,7 @@ class ConversationService:
                         "top_p": 0.9,
                         "repeat_penalty": 1.08,
                         "num_predict": 220,
+                        "num_ctx": settings.CONVERSATION_OLLAMA_NUM_CTX,
                     },
                 ),
                 timeout=settings.OLLAMA_TIMEOUT,
