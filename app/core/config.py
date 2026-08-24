@@ -26,16 +26,24 @@ def _float_env(name: str, default: float, *, minimum: float, maximum: float) -> 
 class Settings:
     PROJECT_NAME: str = "JellyLog AI Server"
     VERSION: str = "1.0.0"
-    # A missing deployment setting must not silently start an unauthenticated API.
     APP_ENV: str = os.getenv("APP_ENV", "production").strip().lower()
 
-    OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "gemma4:e4b-it-qat").strip()
+    OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "gemma4:e2b-it-qat").strip()
     OLLAMA_HOST: str = os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
 
     OLLAMA_TIMEOUT: float = _float_env("OLLAMA_TIMEOUT", 8.0, minimum=1.0, maximum=120.0)
     REPORT_OLLAMA_TIMEOUT: float = _float_env("REPORT_OLLAMA_TIMEOUT", 15.0, minimum=1.0, maximum=180.0)
     LLM_QUEUE_TIMEOUT_SECONDS: float = _float_env("LLM_QUEUE_TIMEOUT_SECONDS", 2.0, minimum=0.1, maximum=30.0)
-    MAX_CONCURRENT_LLM_CALLS: int = _int_env("MAX_CONCURRENT_LLM_CALLS", 2, minimum=1, maximum=16)
+    MAX_CONCURRENT_LLM_CALLS: int = _int_env("MAX_CONCURRENT_LLM_CALLS", 1, minimum=1, maximum=16)
+    QUESTION_OLLAMA_NUM_CTX: int = _int_env(
+        "QUESTION_OLLAMA_NUM_CTX", 2_048, minimum=1_024, maximum=32_768
+    )
+    CONVERSATION_OLLAMA_NUM_CTX: int = _int_env(
+        "CONVERSATION_OLLAMA_NUM_CTX", 4_096, minimum=1_024, maximum=32_768
+    )
+    REPORT_OLLAMA_NUM_CTX: int = _int_env(
+        "REPORT_OLLAMA_NUM_CTX", 8_192, minimum=2_048, maximum=32_768
+    )
     MAX_GENERATION_RETRIES: int = _int_env("MAX_GENERATION_RETRIES", 3, minimum=1, maximum=5)
     MAX_REPORT_GENERATION_RETRIES: int = _int_env("MAX_REPORT_GENERATION_RETRIES", 1, minimum=1, maximum=3)
 
