@@ -2,7 +2,7 @@ import asyncio
 import unittest
 from types import SimpleNamespace
 
-from app.clients.gemini_client import GeminiAsyncClient
+from app.clients.gemini_client import GeminiAsyncClient, _simplify_response_schema
 
 
 class FakeModels:
@@ -68,6 +68,25 @@ class GeminiAsyncClientTests(unittest.TestCase):
         asyncio.run(client.aclose())
 
         self.assertTrue(fake_client.aio.closed)
+
+    def test_removes_pydantic_constraints_before_sending_structured_schema(self) -> None:
+        schema = {
+            "type": "object",
+            "properties": {
+                "score": {"type": "number", "minimum": 0, "maximum": 1},
+                "note": {"type": "string", "maxLength": 120},
+                "optional": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            },
+            "required": ["score"],
+            "additionalProperties": False,
+        }
+
+        simplified = _simplify_response_schema(schema)
+
+        self.assertEqual(simplified["properties"]["score"], {"type": "number"})
+        self.assertEqual(simplified["properties"]["note"], {"type": "string"})
+        self.assertEqual(simplified["properties"]["optional"], {"type": "string"})
+        self.assertNotIn("additionalProperties", simplified)
 
 
 if __name__ == "__main__":
