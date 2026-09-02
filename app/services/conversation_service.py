@@ -7,8 +7,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Literal
 
-import ollama
-
+from app.clients.gemini_client import LlmClient
 from app.core.config import settings
 from app.core.prompts import SYSTEM_CONVERSATION_PROMPT
 from app.schemas.conversation_schema import (
@@ -108,7 +107,7 @@ class ConversationReplyResult:
 class ConversationService:
     """Generate one reply from caller-supplied conversation state only."""
 
-    def __init__(self, client: ollama.AsyncClient, llm_semaphore: asyncio.Semaphore):
+    def __init__(self, client: LlmClient, llm_semaphore: asyncio.Semaphore):
         self._client = client
         self._semaphore = llm_semaphore
 
@@ -167,7 +166,7 @@ class ConversationService:
             acquired = True
             response = await asyncio.wait_for(
                 self._client.chat(
-                    model=settings.OLLAMA_MODEL,
+                    model=settings.GEMINI_MODEL,
                     messages=[
                         {"role": "system", "content": SYSTEM_CONVERSATION_PROMPT},
                         {"role": "user", "content": user_prompt},
@@ -175,12 +174,10 @@ class ConversationService:
                     options={
                         "temperature": 0.45,
                         "top_p": 0.9,
-                        "repeat_penalty": 1.08,
-                        "num_predict": 220,
-                        "num_ctx": settings.CONVERSATION_OLLAMA_NUM_CTX,
+                        "max_output_tokens": 220,
                     },
                 ),
-                timeout=settings.OLLAMA_TIMEOUT,
+                timeout=settings.GEMINI_TIMEOUT_SECONDS,
             )
             return response["message"]["content"].strip()
         except asyncio.TimeoutError:

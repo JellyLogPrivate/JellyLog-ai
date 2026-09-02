@@ -6,9 +6,9 @@ import statistics
 from collections import Counter
 from collections.abc import Iterable
 
-import ollama
 from pydantic import ValidationError
 
+from app.clients.gemini_client import LlmClient
 from app.core.config import settings
 from app.core.prompts import SYSTEM_EMOTION_ANALYSIS_PROMPT, SYSTEM_REPORT_PROMPT
 from app.schemas.report_schema import (
@@ -133,7 +133,7 @@ _SELF_CHECK_CONTEXT_REFERENCE_PATTERNS = (
 
 
 class ReportService:
-    def __init__(self, client: ollama.AsyncClient, llm_semaphore: asyncio.Semaphore):
+    def __init__(self, client: LlmClient, llm_semaphore: asyncio.Semaphore):
         self._client = client
         self._semaphore = llm_semaphore
 
@@ -229,7 +229,7 @@ class ReportService:
             acquired = True
             response = await asyncio.wait_for(
                 self._client.chat(
-                    model=settings.OLLAMA_MODEL,
+                    model=settings.GEMINI_MODEL,
                     messages=[
                         {"role": "system", "content": SYSTEM_EMOTION_ANALYSIS_PROMPT},
                         {"role": "user", "content": context},
@@ -238,13 +238,11 @@ class ReportService:
                     options={
                         "temperature": 0,
                         "top_p": 1,
-                        "repeat_penalty": 1,
                         "seed": 42,
-                        "num_predict": 1_600,
-                        "num_ctx": settings.REPORT_OLLAMA_NUM_CTX,
+                        "max_output_tokens": 1_600,
                     },
                 ),
-                timeout=settings.REPORT_OLLAMA_TIMEOUT,
+                timeout=settings.GEMINI_REPORT_TIMEOUT_SECONDS,
             )
             return response["message"]["content"].strip()
         except asyncio.TimeoutError:
@@ -296,7 +294,7 @@ class ReportService:
             acquired = True
             response = await asyncio.wait_for(
                 self._client.chat(
-                    model=settings.OLLAMA_MODEL,
+                    model=settings.GEMINI_MODEL,
                     messages=[
                         {"role": "system", "content": SYSTEM_REPORT_PROMPT},
                         {"role": "user", "content": context},
@@ -305,12 +303,10 @@ class ReportService:
                     options={
                         "temperature": 0.2,
                         "top_p": 0.85,
-                        "repeat_penalty": 1.08,
-                        "num_predict": 512,
-                        "num_ctx": settings.REPORT_OLLAMA_NUM_CTX,
+                        "max_output_tokens": 512,
                     },
                 ),
-                timeout=settings.REPORT_OLLAMA_TIMEOUT,
+                timeout=settings.GEMINI_REPORT_TIMEOUT_SECONDS,
             )
             return response["message"]["content"].strip()
         except asyncio.TimeoutError:

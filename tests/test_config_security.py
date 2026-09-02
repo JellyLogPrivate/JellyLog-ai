@@ -35,16 +35,16 @@ class ConfigSecurityTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_resource_saving_llm_defaults(self) -> None:
+    def test_gemini_llm_defaults(self) -> None:
         environment = os.environ.copy()
         environment["APP_ENV"] = "local"
         environment.pop("INTERNAL_API_KEY", None)
         for name in (
-            "OLLAMA_MODEL",
+            "GEMINI_API_KEY",
+            "GEMINI_MODEL",
             "MAX_CONCURRENT_LLM_CALLS",
-            "QUESTION_OLLAMA_NUM_CTX",
-            "CONVERSATION_OLLAMA_NUM_CTX",
-            "REPORT_OLLAMA_NUM_CTX",
+            "GEMINI_TIMEOUT_SECONDS",
+            "GEMINI_REPORT_TIMEOUT_SECONDS",
         ):
             environment.pop(name, None)
 
@@ -54,11 +54,10 @@ class ConfigSecurityTests(unittest.TestCase):
                 "-c",
                 (
                     "from app.core.config import settings; "
-                    "print(settings.OLLAMA_MODEL); "
+                    "print(settings.GEMINI_MODEL); "
                     "print(settings.MAX_CONCURRENT_LLM_CALLS); "
-                    "print(settings.QUESTION_OLLAMA_NUM_CTX); "
-                    "print(settings.CONVERSATION_OLLAMA_NUM_CTX); "
-                    "print(settings.REPORT_OLLAMA_NUM_CTX)"
+                    "print(settings.GEMINI_TIMEOUT_SECONDS); "
+                    "print(settings.GEMINI_REPORT_TIMEOUT_SECONDS)"
                 ),
             ],
             cwd=os.getcwd(),
@@ -71,8 +70,19 @@ class ConfigSecurityTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             result.stdout.splitlines(),
-            ["gemma4:e2b-it-qat", "1", "2048", "4096", "8192"],
+            ["gemini-2.5-flash", "1", "30.0", "60.0"],
         )
+
+    def test_production_requires_gemini_api_key(self) -> None:
+        environment = os.environ.copy()
+        environment["APP_ENV"] = "production"
+        environment["INTERNAL_API_KEY"] = "a" * 16
+        environment.pop("GEMINI_API_KEY", None)
+
+        result = self._import_config(environment)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("GEMINI_API_KEY", result.stderr)
 
     def test_non_ascii_or_short_internal_key_fails_at_startup(self) -> None:
         for key in ("비밀키", "too-short"):

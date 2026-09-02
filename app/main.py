@@ -2,10 +2,10 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-import ollama
 from fastapi import FastAPI
 
 from app.api.v1.api import api_router
+from app.clients.gemini_client import GeminiAsyncClient
 from app.core.config import settings
 from app.core.internal_auth import InternalApiKeyMiddleware
 from app.core.request_path import NormalizeRootPathMiddleware
@@ -23,7 +23,8 @@ logging.basicConfig(level=logging.INFO)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    client = ollama.AsyncClient(host=settings.OLLAMA_HOST)
+    # Local Ollama client is temporarily disabled. Gemini Developer API is used instead.
+    client = GeminiAsyncClient(api_key=settings.GEMINI_API_KEY)
     llm_semaphore = asyncio.Semaphore(settings.MAX_CONCURRENT_LLM_CALLS)
 
     app.state.question_service = QuestionService(client=client, llm_semaphore=llm_semaphore)
@@ -39,11 +40,7 @@ async def lifespan(app: FastAPI):
 
     yield
 
-    close = getattr(client, "aclose", None) or getattr(client, "close", None)
-    if close is not None:
-        result = close()
-        if asyncio.iscoroutine(result):
-            await result
+    await client.aclose()
 
 
 app = FastAPI(title=settings.PROJECT_NAME, version=settings.VERSION, lifespan=lifespan)

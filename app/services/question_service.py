@@ -5,8 +5,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Literal
 
-import ollama
-
+from app.clients.gemini_client import LlmClient
 from app.core.config import settings
 from app.core.prompts import SYSTEM_QUESTION_PROMPT
 from app.schemas.question_schema import (
@@ -66,7 +65,7 @@ class QuestionGenerationResult:
 
 
 class QuestionService:
-    def __init__(self, client: ollama.AsyncClient, llm_semaphore: asyncio.Semaphore):
+    def __init__(self, client: LlmClient, llm_semaphore: asyncio.Semaphore):
         self._client = client
         self._semaphore = llm_semaphore
 
@@ -190,24 +189,22 @@ class QuestionService:
             acquired = True
             response = await asyncio.wait_for(
                 self._client.chat(
-                    model=settings.OLLAMA_MODEL,
+                    model=settings.GEMINI_MODEL,
                     messages=messages,
                     options={
                         'temperature': temperature,
                         'top_p': 0.9,
-                        'repeat_penalty': 1.1,
-                        'num_predict': num_predict,
-                        'num_ctx': settings.QUESTION_OLLAMA_NUM_CTX,
-                        'stop': stop,
+                        'max_output_tokens': num_predict,
+                        'stop_sequences': stop,
                     },
                 ),
-                timeout=settings.OLLAMA_TIMEOUT,
+                timeout=settings.GEMINI_TIMEOUT_SECONDS,
             )
             return response['message']['content'].strip()
         except asyncio.TimeoutError:
             logger.warning("[%d차 시도] LLM 대기 또는 응답 시간이 초과되었습니다.", attempt)
         except Exception:
-            logger.exception("[%d차 시도] Ollama 호출 실패", attempt)
+            logger.exception("[%d차 시도] Gemini 호출 실패", attempt)
         finally:
             if acquired:
                 self._semaphore.release()

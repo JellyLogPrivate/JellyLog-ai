@@ -88,11 +88,11 @@
   <text x="1445" y="510" class="label" font-size="18" font-weight="700" text-anchor="middle">음성 분석 · 이어서 대화</text>
   <text x="1445" y="570" class="small" font-size="16" text-anchor="middle">DB 직접 접근하지 않음</text>
 
-  <!-- Ollama and ffmpeg -->
+  <!-- Gemini API and ffmpeg -->
   <rect x="1300" y="642" width="290" height="178" rx="26" fill="#fff7ed" stroke="#fdba74" stroke-width="2.5"/>
-  <text x="1330" y="691" class="section" font-size="23">LOCAL AI RUNTIME</text>
-  <text x="1330" y="727" class="label" font-size="20" font-weight="700">Ollama :11434</text>
-  <text x="1330" y="755" class="small" font-size="16">gemma4:e2b-it-qat</text>
+  <text x="1330" y="691" class="section" font-size="23">EXTERNAL AI RUNTIME</text>
+  <text x="1330" y="727" class="label" font-size="20" font-weight="700">Gemini Developer API</text>
+  <text x="1330" y="755" class="small" font-size="16">gemini-2.5-flash · HTTPS</text>
   <text x="1330" y="786" class="small" font-size="16">FFmpeg · 음성 메트릭 추출</text>
 
   <!-- Database -->
@@ -121,7 +121,7 @@
   <text x="1278" y="448" class="small" font-size="14" text-anchor="middle">내부 HTTP</text>
   <text x="1278" y="467" class="small" font-size="14" text-anchor="middle">+ API Key</text>
   <path d="M 1445 600 V 642" class="line-green"/>
-  <text x="1468" y="630" class="small" font-size="14">LLM·음성 처리</text>
+  <text x="1468" y="630" class="small" font-size="14">Gemini·음성 처리</text>
   <path d="M 1255 790 C 1280 790 1264 976 1300 976" class="line-external"/>
   <text x="1265" y="871" class="small" font-size="14">OAuth·Calendar sync</text>
 
