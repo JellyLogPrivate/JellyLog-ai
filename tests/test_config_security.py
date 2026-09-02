@@ -96,6 +96,17 @@ class ConfigSecurityTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("INTERNAL_API_KEY", result.stderr)
 
+    def test_non_ascii_gemini_api_key_fails_at_startup(self) -> None:
+        environment = os.environ.copy()
+        environment["APP_ENV"] = "production"
+        environment["INTERNAL_API_KEY"] = "a" * 16
+        environment["GEMINI_API_KEY"] = "AQ.test≈"
+
+        result = self._import_config(environment)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("GEMINI_API_KEY", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

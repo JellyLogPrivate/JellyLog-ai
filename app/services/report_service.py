@@ -34,6 +34,43 @@ from app.services.safety import SafetySignal, compact_text, detect_safety_signal
 logger = logging.getLogger(__name__)
 
 _EMOTION_ANALYSIS_BATCH_SIZE = 15
+_EMOTION_ANALYSIS_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "entries": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "fatigue": {"type": "number"},
+                    "stress": {"type": "number"},
+                    "anxiety": {"type": "number"},
+                    "low_mood": {"type": "number"},
+                    "positive_affect": {"type": "number"},
+                    "self_compassion": {"type": "number"},
+                    "confidence": {"type": "number"},
+                    "keywords": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                },
+                "required": [
+                    "id",
+                    "fatigue",
+                    "stress",
+                    "anxiety",
+                    "low_mood",
+                    "positive_affect",
+                    "self_compassion",
+                    "confidence",
+                    "keywords",
+                ],
+            },
+        },
+    },
+    "required": ["entries"],
+}
 
 
 class EmotionAnalysisUnavailable(RuntimeError):
@@ -234,7 +271,7 @@ class ReportService:
                         {"role": "system", "content": SYSTEM_EMOTION_ANALYSIS_PROMPT},
                         {"role": "user", "content": context},
                     ],
-                    format=EmotionAnalysisData.model_json_schema(),
+                    format=_EMOTION_ANALYSIS_OUTPUT_SCHEMA,
                     options={
                         "temperature": 0,
                         "top_p": 1,
@@ -275,8 +312,11 @@ class ReportService:
     ) -> EmotionAnalysisData | None:
         try:
             result = EmotionAnalysisData.model_validate_json(raw_content)
-        except ValidationError:
-            logger.warning("Emotion analysis LLM returned JSON that does not match the schema.")
+        except ValidationError as exc:
+            logger.warning(
+                "Emotion analysis LLM returned JSON that does not match the schema: %s",
+                exc.errors(include_url=False, include_input=False),
+            )
             return None
 
         actual_ids = {entry.id for entry in result.entries}

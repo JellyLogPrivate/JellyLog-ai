@@ -35,7 +35,11 @@ class FakeOllamaClient:
 
 
 class EmotionFakeOllamaClient:
+    def __init__(self):
+        self.last_format = None
+
     async def chat(self, **kwargs):
+        self.last_format = kwargs["format"]
         return {
             "message": {
                 "content": json.dumps(
@@ -71,9 +75,10 @@ class ReportEndpointTests(unittest.TestCase):
                 }
             ]
         }
+        fake_client = EmotionFakeOllamaClient()
         with TestClient(app) as client:
             client.app.state.report_service = ReportService(
-                client=EmotionFakeOllamaClient(),
+                client=fake_client,
                 llm_semaphore=asyncio.Semaphore(1),
             )
             response = client.post("/api/v1/reports/emotion-analysis", json=payload)
@@ -84,6 +89,8 @@ class ReportEndpointTests(unittest.TestCase):
         self.assertEqual(data["entries"][0]["fatigue"], 0.8)
         self.assertEqual(data["entries"][0]["self_compassion"], 0.7)
         self.assertEqual(data["entries"][0]["keywords"], ["피로", "자기격려"])
+        self.assertEqual(fake_client.last_format["required"], ["entries"])
+        self.assertNotIn("$defs", fake_client.last_format)
 
     def test_generates_report_without_database_access(self) -> None:
         payload = {
