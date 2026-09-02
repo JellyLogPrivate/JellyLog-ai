@@ -3,8 +3,8 @@ import json
 import unittest
 
 from app.core.config import settings
-from app.schemas.report_schema import ReportGenerateRequest
-from app.services.report_service import ReportService
+from app.schemas.report_schema import EmotionAnalysisRequest, ReportGenerateRequest
+from app.services.report_service import EmotionAnalysisUnavailable, ReportService
 
 
 class FakeOllamaClient:
@@ -18,7 +18,13 @@ class FakeOllamaClient:
 
 
 class ReportServiceTests(unittest.TestCase):
-    def _request(self, entries: list[dict], comparison: dict | None = None) -> ReportGenerateRequest:
+    def _request(
+        self,
+        entries: list[dict],
+        comparison: dict | None = None,
+        *,
+        self_check_context: dict | None = None,
+    ) -> ReportGenerateRequest:
         payload = {
             "period": {
                 "type": "monthly",
@@ -30,6 +36,8 @@ class ReportServiceTests(unittest.TestCase):
         }
         if comparison:
             payload["comparison"] = comparison
+        if self_check_context is not None:
+            payload["self_check_context"] = self_check_context
         return ReportGenerateRequest.model_validate(payload)
 
     @staticmethod
@@ -55,6 +63,82 @@ class ReportServiceTests(unittest.TestCase):
                 "pitch_range_hz": 42.0,
             },
         }
+
+    def test_analyzes_mixed_fatigue_and_self_compassion_from_text_context(self) -> None:
+        llm_output = json.dumps(
+            {
+                "analysis_version": "semantic-v1",
+                "entries": [
+                    {
+                        "id": "entry-1",
+                        "fatigue": 0.8,
+                        "stress": 0.1,
+                        "anxiety": 0.0,
+                        "low_mood": 0.0,
+                        "positive_affect": 0.1,
+                        "self_compassion": 0.7,
+                        "confidence": 0.9,
+                        "keywords": ["피로", "자기격려"],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+        client = FakeOllamaClient(llm_output)
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = EmotionAnalysisRequest.model_validate(
+            {
+                "entries": [
+                    {
+                        "id": "entry-1",
+                        "text": "오늘 많이 피곤한 날이었다. 최대한 졸지 않으려고 노력한 내 자신에게 칭찬해주고 싶다.",
+                    }
+                ]
+            }
+        )
+
+        result = asyncio.run(service.analyze_emotions(request))
+
+        self.assertEqual(result.analysis_version, "semantic-v1")
+        self.assertEqual(result.entries[0].fatigue, 0.8)
+        self.assertEqual(result.entries[0].self_compassion, 0.7)
+        self.assertEqual(result.entries[0].keywords, ["피로", "자기격려"])
+        self.assertEqual(client.calls[0]["options"]["temperature"], 0)
+        self.assertEqual(client.calls[0]["options"]["seed"], 42)
+        context = client.calls[0]["messages"][1]["content"]
+        self.assertIn("칭찬해주고 싶다", context)
+        self.assertNotIn("question", context)
+
+    def test_rejects_emotion_analysis_when_the_llm_omits_an_entry(self) -> None:
+        client = FakeOllamaClient(
+            json.dumps(
+                {
+                    "analysis_version": "semantic-v1",
+                    "entries": [],
+                },
+                ensure_ascii=False,
+            )
+        )
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = EmotionAnalysisRequest.model_validate(
+            {"entries": [{"id": "entry-1", "text": "오늘은 조금 지쳤어요."}]}
+        )
+
+        with self.assertRaises(EmotionAnalysisUnavailable):
+            asyncio.run(service.analyze_emotions(request))
+
+    def test_skips_emotion_llm_when_the_record_has_an_immediate_safety_signal(self) -> None:
+        client = FakeOllamaClient("this should not be used")
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = EmotionAnalysisRequest.model_validate(
+            {"entries": [{"id": "entry-1", "text": "자해하고 싶음"}]}
+        )
+
+        result = asyncio.run(service.analyze_emotions(request))
+
+        self.assertEqual(result.safety_level, "support")
+        self.assertEqual(result.entries, [])
+        self.assertEqual(client.calls, [])
 
     def test_generates_structured_report_from_general_server_records(self) -> None:
         llm_output = json.dumps(
@@ -169,6 +253,133 @@ class ReportServiceTests(unittest.TestCase):
         self.assertEqual(result.generation_mode, "fallback")
         self.assertEqual(client.calls, [])
         self.assertIn("정보가 적어요", result.coverage.limitations[0])
+
+    def test_care_self_check_changes_fallback_opening_and_reflection_only(self) -> None:
+        client = FakeOllamaClient("this should not be used")
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = self._request(
+            [
+                {
+                    "id": "entry-1",
+                    "date": "2026-08-03",
+                    "text": "오늘은 조금 피곤했어요.",
+                }
+            ],
+            self_check_context={
+                "result_level": "CARE",
+                "requires_immediate_support": False,
+            },
+        )
+
+        result = asyncio.run(service.generate(request))
+
+        self.assertEqual(result.generation_mode, "fallback")
+        self.assertIn("부담이 덜했던 순간", result.report.opening)
+        self.assertEqual(
+            result.report.reflection_question,
+            "이번 기간에 평소보다 부담이 덜했던 순간이 있었는지 떠올려 봐도 괜찮아요?",
+        )
+        self.assertEqual(result.report.observations[0].evidence_entry_ids, ["entry-1"])
+        self.assertEqual(client.calls, [])
+
+    def test_self_check_context_is_available_to_llm_without_changing_evidence(self) -> None:
+        llm_output = json.dumps(
+            {
+                "title": "기록을 돌아본 8월",
+                "opening": "이번 기간에 남긴 기록을 차분히 정리했어요.",
+                "observations": [
+                    {
+                        "category": "기록 흐름",
+                        "text": "글로 남긴 기록이 이어졌어요.",
+                        "evidence_entry_ids": ["entry-1", "entry-2", "entry-3"],
+                        "confidence": "supported",
+                    }
+                ],
+                "recurring_themes": [],
+                "restorative_moments": [],
+                "reflection_question": "이번 기간에 기억하고 싶은 순간은 무엇이야?",
+            },
+            ensure_ascii=False,
+        )
+        client = FakeOllamaClient(llm_output)
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = self._request(
+            [
+                {"id": "entry-1", "date": "2026-08-01", "text": "출근길이 바빴어요."},
+                {"id": "entry-2", "date": "2026-08-02", "text": "점심을 먹었어요."},
+                {"id": "entry-3", "date": "2026-08-03", "text": "집에서 쉬었어요."},
+            ],
+            self_check_context={
+                "result_level": "HIGH",
+                "requires_immediate_support": False,
+            },
+        )
+
+        result = asyncio.run(service.generate(request))
+
+        self.assertEqual(result.generation_mode, "llm")
+        source_data = json.loads(client.calls[0]["messages"][1]["content"].split("[입력 데이터]\n", 1)[1])
+        self.assertEqual(
+            source_data["self_check_context"],
+            {"result_level": "HIGH", "requires_immediate_support": False},
+        )
+        self.assertEqual(result.report.observations[0].evidence_entry_ids, ["entry-1", "entry-2", "entry-3"])
+
+    def test_self_check_immediate_support_skips_llm_even_without_entries(self) -> None:
+        client = FakeOllamaClient("this should not be used")
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = self._request(
+            [],
+            self_check_context={
+                "result_level": "HIGH",
+                "requires_immediate_support": True,
+            },
+        )
+
+        result = asyncio.run(service.generate(request))
+
+        self.assertEqual(result.status, "safety_support")
+        self.assertEqual(result.generation_mode, "safety")
+        self.assertEqual(result.coverage.entry_count, 0)
+        self.assertEqual(client.calls, [])
+
+    def test_rejects_llm_report_that_exposes_self_check_context(self) -> None:
+        llm_output = json.dumps(
+            {
+                "title": "기록을 돌아본 8월",
+                "opening": "자가점검 결과를 참고해 이번 기간을 정리했어요.",
+                "observations": [
+                    {
+                        "category": "기록 흐름",
+                        "text": "글로 남긴 기록이 이어졌어요.",
+                        "evidence_entry_ids": ["entry-1", "entry-2", "entry-3"],
+                        "confidence": "supported",
+                    }
+                ],
+                "recurring_themes": [],
+                "restorative_moments": [],
+                "reflection_question": "이번 기간에 기억하고 싶은 순간은 무엇이야?",
+            },
+            ensure_ascii=False,
+        )
+        client = FakeOllamaClient(llm_output)
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = self._request(
+            [
+                {"id": "entry-1", "date": "2026-08-01", "text": "출근길이 바빴어요."},
+                {"id": "entry-2", "date": "2026-08-02", "text": "점심을 먹었어요."},
+                {"id": "entry-3", "date": "2026-08-03", "text": "집에서 쉬었어요."},
+            ],
+            self_check_context={
+                "result_level": "HIGH",
+                "requires_immediate_support": False,
+            },
+        )
+
+        result = asyncio.run(service.generate(request))
+
+        self.assertEqual(result.generation_mode, "fallback")
+        self.assertNotIn("자가점검", result.report.opening)
 
     def test_urgent_text_skips_llm_and_returns_support(self) -> None:
         client = FakeOllamaClient("this should not be used")

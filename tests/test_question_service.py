@@ -1,4 +1,5 @@
 import asyncio
+import json
 import unittest
 from unittest.mock import patch
 
@@ -45,6 +46,49 @@ class QuestionServiceTests(unittest.TestCase):
             client.calls[0]["options"]["num_ctx"], settings.QUESTION_OLLAMA_NUM_CTX
         )
 
+    def test_self_check_context_is_sent_as_tone_only_input(self) -> None:
+        client = FakeOllamaClient(content="오늘 퇴근길에 잠깐 눈에 들어온 풍경이 있었어?")
+        service = QuestionService(client=client, llm_semaphore=asyncio.Semaphore(1))
+
+        result = asyncio.run(
+            service.generate_daily_question(
+                self._request(
+                    self_check_context={
+                        "result_level": "CARE",
+                        "requires_immediate_support": False,
+                    }
+                )
+            )
+        )
+
+        self.assertEqual(result.generation_mode, "llm")
+        prompt = client.calls[0]["messages"][1]["content"]
+        user_data = json.loads(prompt.split("[사용자 데이터]\n", 1)[1].split("\n\n", 1)[0])
+        self.assertEqual(
+            user_data["self_check_context"],
+            {"result_level": "CARE", "requires_immediate_support": False},
+        )
+        self.assertIn("점수·등급·결과", prompt)
+
+    def test_self_check_immediate_support_skips_llm_and_returns_safety_question(self) -> None:
+        client = FakeOllamaClient(content="이 질문은 호출되면 안 됩니다?")
+        service = QuestionService(client=client, llm_semaphore=asyncio.Semaphore(1))
+
+        result = asyncio.run(
+            service.generate_daily_question(
+                self._request(
+                    self_check_context={
+                        "result_level": "HIGH",
+                        "requires_immediate_support": True,
+                    }
+                )
+            )
+        )
+
+        self.assertEqual(result.generation_mode, "safety")
+        self.assertEqual(result.safety.level, "support")
+        self.assertEqual(client.calls, [])
+
     def test_returns_fallback_for_invalid_llm_output(self) -> None:
         client = FakeOllamaClient(content="안녕하세요!")
         service = QuestionService(client=client, llm_semaphore=asyncio.Semaphore(1))
@@ -54,6 +98,42 @@ class QuestionServiceTests(unittest.TestCase):
         self.assertEqual(result.generation_mode, "fallback")
         self.assertEqual(result.question, "오늘 집에 오자마자 제일 먼저 한 게 뭐야?")
         self.assertEqual(len(client.calls), settings.MAX_GENERATION_RETRIES)
+
+    def test_care_self_check_changes_fallback_question_tone(self) -> None:
+        client = FakeOllamaClient(content="안녕하세요!")
+        service = QuestionService(client=client, llm_semaphore=asyncio.Semaphore(1))
+
+        result = asyncio.run(
+            service.generate_daily_question(
+                self._request(
+                    self_check_context={
+                        "result_level": "CARE",
+                        "requires_immediate_support": False,
+                    }
+                )
+            )
+        )
+
+        self.assertEqual(result.generation_mode, "fallback")
+        self.assertEqual(result.question, "오늘 평소보다 부담이 덜했던 순간이 있었어?")
+
+    def test_rejects_llm_question_that_exposes_self_check_context(self) -> None:
+        client = FakeOllamaClient(content="자가진단 결과가 CARE라서 오늘은 어때?")
+        service = QuestionService(client=client, llm_semaphore=asyncio.Semaphore(1))
+
+        result = asyncio.run(
+            service.generate_daily_question(
+                self._request(
+                    self_check_context={
+                        "result_level": "CARE",
+                        "requires_immediate_support": False,
+                    }
+                )
+            )
+        )
+
+        self.assertEqual(result.generation_mode, "fallback")
+        self.assertEqual(result.question, "오늘 평소보다 부담이 덜했던 순간이 있었어?")
 
     def test_returns_fallback_when_llm_raises(self) -> None:
         client = FakeOllamaClient(error=RuntimeError("Ollama unavailable"))

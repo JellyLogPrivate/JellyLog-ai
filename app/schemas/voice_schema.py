@@ -6,7 +6,6 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator,
 
 
 class VoiceSchema(BaseModel):
-    """Strict contract shared by the voice endpoint and report endpoint."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
 

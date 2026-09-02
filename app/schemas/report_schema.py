@@ -55,6 +55,13 @@ class SelfCheck(ReportSchema):
         return self
 
 
+class ReportSelfCheckContext(ReportSchema):
+    """자가진단 원문 없이 리포트 톤만 조절하기 위한 최소 요약임."""
+
+    result_level: Literal["LOW", "CARE", "HIGH"]
+    requires_immediate_support: bool = False
+
+
 class VoiceBaseline(ReportSchema):
 
     good_sample_count: int = Field(ge=0, le=60)
@@ -116,11 +123,18 @@ class ReportEntry(ReportSchema):
 class ReportGenerateRequest(ReportSchema):
 
     period: ReportPeriod
-    entries: list[ReportEntry] = Field(min_length=1, max_length=60)
+    entries: list[ReportEntry] = Field(default_factory=list, max_length=60)
     comparison: ReportComparison | None = None
+    self_check_context: ReportSelfCheckContext | None = Field(
+        default=None,
+        description="자가진단 결과의 최소 요약임. 원문 답변·점수는 포함하지 않음.",
+    )
 
     @model_validator(mode="after")
     def validate_entries(self) -> "ReportGenerateRequest":
+        if not self.entries and self.self_check_context is None:
+            raise ValueError("entries 또는 self_check_context 중 하나가 필요합니다.")
+
         ids = [entry.id for entry in self.entries]
         if len(ids) != len(set(ids)):
             raise ValueError("entries의 id는 중복될 수 없습니다.")
@@ -143,6 +157,88 @@ class ReportGenerateRequest(ReportSchema):
         if total_tag_length > 5_000:
             raise ValueError("entries의 emotion_tags 총 길이는 최대 5,000자입니다.")
         return self
+
+
+class EmotionAnalysisEntryInput(ReportSchema):
+    """문맥 기반 감정 강도 분석에 필요한 최소 기록임."""
+
+    id: str = Field(min_length=1, max_length=64)
+    text: str = Field(min_length=1, max_length=1_500)
+
+    @field_validator("id")
+    @classmethod
+    def validate_id(cls, value: str) -> str:
+        if not _ENTRY_ID_PATTERN.fullmatch(value):
+            raise ValueError("id에는 영문, 숫자, ., _, :, - 만 사용할 수 있습니다.")
+        return value
+
+
+class EmotionAnalysisRequest(ReportSchema):
+    """질문·자가진단 없이 답변 본문만 의미 분석에 전달함."""
+
+    entries: list[EmotionAnalysisEntryInput] = Field(default_factory=list, max_length=60)
+
+    @model_validator(mode="after")
+    def validate_entries(self) -> "EmotionAnalysisRequest":
+        ids = [entry.id for entry in self.entries]
+        if len(ids) != len(set(ids)):
+            raise ValueError("entries의 id는 중복될 수 없습니다.")
+        if sum(len(entry.text) for entry in self.entries) > 15_000:
+            raise ValueError("entries의 text 총 길이는 최대 15,000자입니다.")
+        return self
+
+
+class EmotionAnalysisEntry(ReportSchema):
+    """LLM이 답변 문맥에서 추출한 감정별 강도임. 진단 지표가 아님."""
+
+    id: str = Field(min_length=1, max_length=64)
+    fatigue: float = Field(ge=0, le=1)
+    stress: float = Field(ge=0, le=1)
+    anxiety: float = Field(ge=0, le=1)
+    low_mood: float = Field(ge=0, le=1)
+    positive_affect: float = Field(ge=0, le=1)
+    self_compassion: float = Field(ge=0, le=1)
+    confidence: float = Field(ge=0, le=1)
+    keywords: list[str] = Field(default_factory=list, max_length=3)
+
+    @field_validator("id")
+    @classmethod
+    def validate_id(cls, value: str) -> str:
+        if not _ENTRY_ID_PATTERN.fullmatch(value):
+            raise ValueError("id에는 영문, 숫자, ., _, :, - 만 사용할 수 있습니다.")
+        return value
+
+    @field_validator("keywords")
+    @classmethod
+    def validate_keywords(cls, values: list[str]) -> list[str]:
+        cleaned = [value.strip() for value in values if value.strip()]
+        if any(len(value) > 30 for value in cleaned):
+            raise ValueError("keywords의 각 항목은 최대 30자입니다.")
+        if any(not _EMOTION_TAG_PATTERN.fullmatch(value) for value in cleaned):
+            raise ValueError("keywords에는 한글, 영문, 숫자, 공백만 사용할 수 있습니다.")
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError("keywords에는 중복된 값이 있습니다.")
+        return cleaned
+
+
+class EmotionAnalysisData(ReportSchema):
+    analysis_version: Literal["semantic-v1"] = "semantic-v1"
+    entries: list[EmotionAnalysisEntry] = Field(default_factory=list, max_length=60)
+    safety_level: Literal["normal", "support"] = "normal"
+    safety_message: str | None = None
+
+    @model_validator(mode="after")
+    def validate_entries(self) -> "EmotionAnalysisData":
+        ids = [entry.id for entry in self.entries]
+        if len(ids) != len(set(ids)):
+            raise ValueError("분석 결과 entries의 id는 중복될 수 없습니다.")
+        return self
+
+
+class EmotionAnalysisResponse(ReportSchema):
+    success: bool = True
+    message: str = "감정 강도 분석이 완료되었습니다."
+    data: EmotionAnalysisData
 
 
 class ReportCoverage(ReportSchema):
@@ -215,7 +311,6 @@ class ReportContent(ReportSchema):
 
 
 class GeneratedReportContent(ReportContent):
-    """Stricter contract used only for LLM output when text records are sufficient."""
 
     observations: list[ReportObservation] = Field(min_length=1, max_length=3)
 

@@ -53,12 +53,14 @@ app.add_middleware(
     limits={
         "/api/v1/questions/daily": settings.MAX_QUESTION_REQUEST_BYTES,
         "/api/v1/conversations/reply": settings.MAX_CONVERSATION_REQUEST_BYTES,
+        "/api/v1/reports/emotion-analysis": settings.MAX_REPORT_REQUEST_BYTES,
         "/api/v1/reports/generate": settings.MAX_REPORT_REQUEST_BYTES,
         "/api/v1/voice/analyze": settings.MAX_VOICE_REQUEST_BYTES,
     },
     receive_timeouts={
         "/api/v1/questions/daily": settings.API_BODY_TIMEOUT_SECONDS,
         "/api/v1/conversations/reply": settings.API_BODY_TIMEOUT_SECONDS,
+        "/api/v1/reports/emotion-analysis": settings.API_BODY_TIMEOUT_SECONDS,
         "/api/v1/reports/generate": settings.API_BODY_TIMEOUT_SECONDS,
         "/api/v1/voice/analyze": settings.AUDIO_UPLOAD_TIMEOUT_SECONDS,
     },

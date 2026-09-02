@@ -64,8 +64,6 @@ def _release_after_background_analysis(task: asyncio.Task, semaphore: asyncio.Se
     try:
         task.result()
     except BaseException:
-        # The request has already received a timeout/cancellation response. Consume the
-        # exception so it does not become an unhandled-task warning.
         pass
     finally:
         semaphore.release()
@@ -78,7 +76,6 @@ async def analyze_voice(
     transcript: Annotated[str | None, Form(max_length=5_000)] = None,
     voice_analysis_service: VoiceAnalysisService = Depends(get_voice_analysis_service),
 ):
-    """Analyze audio features in memory; the API does not persist the raw upload."""
     suffix = Path(audio.filename or "").suffix.lower()
     content_type = _normalized_content_type(audio)
     if suffix not in SUPPORTED_SUFFIXES and content_type not in SUPPORTED_CONTENT_TYPES:
@@ -124,8 +121,6 @@ async def analyze_voice(
             asyncio.shield(worker), timeout=settings.AUDIO_ANALYSIS_TIMEOUT_SECONDS + 1
         )
     except asyncio.TimeoutError as exc:
-        # A Python worker thread cannot be safely cancelled. Keep its semaphore slot
-        # reserved until it actually exits, so timeouts cannot bypass concurrency caps.
         worker.add_done_callback(
             lambda task: _release_after_background_analysis(task, semaphore)
         )

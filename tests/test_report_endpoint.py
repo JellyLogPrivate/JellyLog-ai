@@ -34,7 +34,57 @@ class FakeOllamaClient:
         }
 
 
+class EmotionFakeOllamaClient:
+    async def chat(self, **kwargs):
+        return {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "analysis_version": "semantic-v1",
+                        "entries": [
+                            {
+                                "id": "entry-1",
+                                "fatigue": 0.8,
+                                "stress": 0.1,
+                                "anxiety": 0.0,
+                                "low_mood": 0.0,
+                                "positive_affect": 0.1,
+                                "self_compassion": 0.7,
+                                "confidence": 0.9,
+                                "keywords": ["피로", "자기격려"],
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+            }
+        }
+
+
 class ReportEndpointTests(unittest.TestCase):
+    def test_analyzes_emotion_strengths_from_answer_text(self) -> None:
+        payload = {
+            "entries": [
+                {
+                    "id": "entry-1",
+                    "text": "오늘 많이 피곤한 날이었다. 최대한 졸지 않으려고 노력한 내 자신에게 칭찬해주고 싶다.",
+                }
+            ]
+        }
+        with TestClient(app) as client:
+            client.app.state.report_service = ReportService(
+                client=EmotionFakeOllamaClient(),
+                llm_semaphore=asyncio.Semaphore(1),
+            )
+            response = client.post("/api/v1/reports/emotion-analysis", json=payload)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()["data"]
+        self.assertEqual(data["analysis_version"], "semantic-v1")
+        self.assertEqual(data["entries"][0]["fatigue"], 0.8)
+        self.assertEqual(data["entries"][0]["self_compassion"], 0.7)
+        self.assertEqual(data["entries"][0]["keywords"], ["피로", "자기격려"])
+
     def test_generates_report_without_database_access(self) -> None:
         payload = {
             "period": {"type": "monthly", "start_date": "2026-08-01", "end_date": "2026-08-31"},
@@ -102,6 +152,36 @@ class ReportEndpointTests(unittest.TestCase):
             ]
         }
 
+        with TestClient(app) as client:
+            response = client.post("/api/v1/reports/generate", json=payload)
+
+        self.assertEqual(response.status_code, 422, response.text)
+
+    def test_accepts_self_check_only_request_without_scores(self) -> None:
+        payload = {
+            "period": {"type": "monthly", "start_date": "2026-08-01", "end_date": "2026-08-31"},
+            "entries": [],
+            "self_check_context": {
+                "result_level": "CARE",
+                "requires_immediate_support": False,
+            },
+        }
+        with TestClient(app) as client:
+            response = client.post("/api/v1/reports/generate", json=payload)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["data"]["generation_mode"], "fallback")
+
+    def test_rejects_self_check_context_raw_scores(self) -> None:
+        payload = {
+            "period": {"type": "monthly", "start_date": "2026-08-01", "end_date": "2026-08-31"},
+            "entries": [],
+            "self_check_context": {
+                "result_level": "CARE",
+                "requires_immediate_support": False,
+                "total_score": 12,
+            },
+        }
         with TestClient(app) as client:
             response = client.post("/api/v1/reports/generate", json=payload)
 

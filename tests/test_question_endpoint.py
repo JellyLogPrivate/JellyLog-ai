@@ -74,6 +74,21 @@ class QuestionEndpointTests(unittest.TestCase):
         self.assertEqual(data["safety"]["level"], "support")
         self.assertEqual(data["safety"]["resources"][0]["contact"], "109")
 
+    def test_self_check_context_rejects_raw_scores(self) -> None:
+        payload = {
+            "user_name": "서연",
+            "self_check_context": {
+                "result_level": "CARE",
+                "requires_immediate_support": False,
+                "total_score": 12,
+            },
+        }
+
+        with TestClient(app) as client:
+            response = client.post("/api/v1/questions/daily", json=payload)
+
+        self.assertEqual(response.status_code, 422, response.text)
+
 
 if __name__ == "__main__":
     unittest.main()
