@@ -1,5 +1,3 @@
-"""ASGI authentication guard for calls originating from the general server."""
-
 from __future__ import annotations
 
 import hmac
@@ -14,8 +12,6 @@ ASGIApp = Callable[[dict[str, Any], Callable[[], Awaitable[dict[str, Any]]], Cal
 
 
 class InternalApiKeyMiddleware:
-    """Reject unauthenticated API traffic before JSON or multipart parsing."""
-
     def __init__(self, app: ASGIApp, *, api_prefix: str = "/api/v1"):
         self.app = app
         self.api_prefix = api_prefix

@@ -19,7 +19,6 @@ async def create_conversation_reply(
     request: ConversationReplyRequest,
     conversation_service: ConversationService = Depends(get_conversation_service),
 ):
-    """Return one follow-up reply from state supplied by the general server."""
     try:
         result = await conversation_service.generate_reply(request)
     except Exception as exc:

@@ -3,6 +3,15 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class QuestionSelfCheckContext(BaseModel):
+    """자가진단 원문 없이 질문 톤만 조절하기 위한 최소 요약임."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    result_level: Literal["LOW", "CARE", "HIGH"]
+    requires_immediate_support: bool = False
+
+
 class DailyQuestionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -10,6 +19,10 @@ class DailyQuestionRequest(BaseModel):
     category: str = Field(default="휴식", min_length=1, max_length=20, description="질문 카테고리", examples=["휴식"])
     time_zone: str = Field(default="22시 (밤)", min_length=1, max_length=20, description="현재 시간대", examples=["22시 (밤)"])
     past_context: str | None = Field(default="", max_length=300, description="이전 대화 맥락", examples=["어제 야근함"])
+    self_check_context: QuestionSelfCheckContext | None = Field(
+        default=None,
+        description="자가진단 결과의 최소 요약임. 원문 답변·점수는 포함하지 않음.",
+    )
 
 
 class QuestionSupportResource(BaseModel):

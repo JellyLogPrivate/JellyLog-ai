@@ -1,5 +1,54 @@
 # 리포트 생성 API
 
+## 문맥 기반 감정 강도 API
+
+```http
+POST /api/v1/reports/emotion-analysis
+Content-Type: application/json
+```
+
+일반 서버가 월간 리포트의 수치 계산 전에 호출하는 내부 API임. 질문·자가진단·원본 음성은 보내지 않고 답변 본문만 전달함.
+
+```json
+{
+  "entries": [
+    {
+      "id": "opaque-record-001",
+      "text": "오늘 많이 피곤한 날이었다. 최대한 졸지 않으려고 노력한 내 자신에게 칭찬해주고 싶다."
+    }
+  ]
+}
+```
+
+응답의 각 강도는 `0~1` 범위임. 여러 감정이 함께 나타날 수 있으며, 진단이나 상태 판정에 사용하지 않음.
+
+```json
+{
+  "success": true,
+  "message": "감정 강도 분석이 완료되었습니다.",
+  "data": {
+    "analysis_version": "semantic-v1",
+    "entries": [
+      {
+        "id": "opaque-record-001",
+        "fatigue": 0.8,
+        "stress": 0.1,
+        "anxiety": 0.0,
+        "low_mood": 0.0,
+        "positive_affect": 0.1,
+        "self_compassion": 0.7,
+        "confidence": 0.9,
+        "keywords": ["피로", "자기격려"]
+      }
+    ]
+  }
+}
+```
+
+AI 서버는 문맥 기반 강도와 키워드만 반환함. 일반 서버는 응답 ID·값 범위를 검증한 뒤 고정 산식으로 점수·요일 흐름·비율을 계산하고 저장함. 분석 결과가 누락되거나 형식이 맞지 않으면 일반 서버는 단어 사전으로 대체하지 않고 `502`를 반환함.
+
+긴급 안전 신호가 있으면 모델을 호출하지 않고 `safety_level: "support"`와 빈 `entries`를 반환함. 일반 서버는 이를 안전 지원 응답으로 전환하며 리포트를 저장하지 않음.
+
 ## 요청
 
 ```http
@@ -49,6 +98,10 @@ Content-Type: application/json
       }
     }
   ],
+  "self_check_context": {
+    "result_level": "CARE",
+    "requires_immediate_support": false
+  },
   "comparison": {
     "period_label": "직전 4주",
     "entry_count": 8,
@@ -65,7 +118,11 @@ Content-Type: application/json
 }
 ```
 
-`entries`는 1~60개임. 텍스트는 기록당 1,500자, 전체 15,000자까지 가능함. `id`는 중복 불가하며 영문·숫자·`.`, `_`, `:`, `-`만 사용함. 기간은 최대 31일이고 모든 기록 날짜가 기간 안에 있어야 함. 원본 음성은 보내지 않고 음성 분석 API의 `data`만 전달함.
+`entries`는 0~60개임. 빈 배열은 `self_check_context`가 있을 때만 가능함. 텍스트는 기록당 1,500자, 전체 15,000자까지 가능함. `id`는 중복 불가하며 영문·숫자·`.`, `_`, `:`, `-`만 사용함. 기간은 최대 31일이고 모든 기록 날짜가 기간 안에 있어야 함. 원본 음성은 보내지 않고 음성 분석 API의 `data`만 전달함.
+
+`self_check_context`는 해당 기간의 최신 자가진단 결과를 최소 요약으로 전달하는 선택 필드임. `result_level`은 `LOW`, `CARE`, `HIGH` 중 하나이고 `requires_immediate_support`는 불리언임. 원문 답변, 문항별 점수, 총점은 보내지 않음.
+
+`CARE`, `HIGH`는 리포트의 `opening`, `reflection_question` 말투에만 참고함. 관찰·반복 주제·회복 순간은 항상 `entries`의 근거 ID로만 생성함. `requires_immediate_support`가 `true`면 모델을 호출하지 않고 `safety_support` 응답을 반환함. 일반 서버는 최신 완료 결과면 이 API 호출보다 안전 지원 화면을 먼저 반환함. 이 처리는 AI 서버의 방어적 안전장치임.
 
 ## 응답
 
@@ -128,7 +185,7 @@ Content-Type: application/json
 }
 ```
 
-`status`는 `complete`, `insufficient_data`, `safety_support` 중 하나임. `generation_mode`는 `llm`, `fallback`, `safety` 중 하나임. `safety_support`는 안전 관련 표현을 감지한 경우이며 모델을 호출하지 않고 도움 안내를 우선 반환함.
+`status`는 `complete`, `insufficient_data`, `safety_support` 중 하나임. `generation_mode`는 `llm`, `fallback`, `safety` 중 하나임. `safety_support`는 안전 관련 표현 또는 `requires_immediate_support`를 감지한 경우이며 모델을 호출하지 않고 도움 안내를 우선 반환함.
 
 `recurring_themes` 항목은 서로 다른 2개 이상 기록 ID가 근거로 확인될 때만 반환함. `restorative_moments`는 단일 기록 근거도 가능함.
 

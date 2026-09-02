@@ -1,5 +1,3 @@
-"""Small ASGI middleware that rejects oversized bodies before multipart parsing."""
-
 from __future__ import annotations
 
 import asyncio
@@ -21,19 +19,11 @@ class RequestBodyTimedOut(Exception):
 
 
 def _limited_route_path(scope: dict[str, Any]) -> str:
-    """Match FastAPI's slash-redirect routes before their request body is read."""
     path = canonical_request_path(scope)
     return path.rstrip("/") or "/"
 
 
 class RequestBodyLimitMiddleware:
-    """Apply route-specific byte limits while the ASGI body is being received.
-
-    FastAPI validates an UploadFile only after Starlette has parsed multipart data.
-    This middleware runs earlier, so an oversized upload is not first spooled by
-    the multipart parser.
-    """
-
     def __init__(
         self,
         app: ASGIApp,
@@ -103,12 +93,6 @@ class RequestBodyLimitMiddleware:
             await send(message)
 
         try:
-            # Starlette redirects a POST whose path has an extra trailing slash
-            # before it asks the ASGI receive callable for the body.  With a
-            # chunked request there is no Content-Length to reject up front, so
-            # hand the body through the limit checker before allowing that
-            # redirect.  The redirected request must then be sent again to the
-            # canonical URL and is checked normally there too.
             if requested_path != path:
                 if not await self._drain_request_body(limited_receive):
                     return
@@ -124,7 +108,6 @@ class RequestBodyLimitMiddleware:
 
     @staticmethod
     async def _drain_request_body(receive) -> bool:
-        """Consume a noncanonical request body so its limit is still enforced."""
         while True:
             message = await receive()
             if message["type"] == "http.disconnect":
@@ -168,7 +151,6 @@ class RequestBodyLimitMiddleware:
 
 
 class RequestConcurrencyLimitMiddleware:
-    """Limit an expensive route from the first received byte to the response."""
 
     def __init__(
         self,

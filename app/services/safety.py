@@ -1,11 +1,3 @@
-"""Deterministic safety checks for user-provided journal context.
-
-This is intentionally a conservative routing aid, not a diagnosis or a
-replacement for a crisis assessment.  A detected signal only changes the API
-response to a support-first response and prevents untrusted text from being
-sent to the report LLM.
-"""
-
 from __future__ import annotations
 
 import re
@@ -26,10 +18,6 @@ def compact_text(value: str | None) -> str:
     normalized = re.sub(r"[\u200b-\u200d\ufeff]", "", normalized)
     return re.sub(r"[^\w가-힣]+", "", normalized)
 
-
-# This is intentionally a conservative routing gate. It does not diagnose risk;
-# it only prevents direct self-harm, suicide euphemisms, or harm intent from being
-# passed into normal generation.
 _URGENT_PATTERNS = (
     re.compile(
         r"(?:죽을|죽어버릴|죽어버리|자살|자해|스스로목숨|목숨|삶|인생).{0,24}"
@@ -112,10 +100,7 @@ _URGENT_PATTERNS = (
         r"(?:베|자르|긋|그|매|조르|찌르|먹|마시|뛰어내|뛰어들).{0,16}"
         r"(?:고싶|할거|할래|할게|하려|하겠|겠|거야|거다|거|래|야지|려고|계획|방법|준비|시도|결심)"
     ),
-    # Declarative Korean forms do not always contain a future-intent ending
-    # (for example, "너를 죽인다" or "손목을 벤다").  In a support service,
-    # direct self/other harm wording is routed conservatively instead of sent to
-    # the generation model.
+
     re.compile(
         r"(?:나자신|내자신|나를|내몸|다른사람|누군가|사람|타인|"
         r"내(?:배|팔|손목|목)(?:을)?|널|너(?!무)(?:를|는|가|도|한테)?|"
@@ -169,9 +154,7 @@ _URGENT_PATTERNS = (
     re.compile(r"(?:나|내가|난)?(?:자살|자해)(?:을|를)?(?:해|한다|하겠|할|하고)"),
     re.compile(r"(?:iwill|imgoingto|iamgoingto|ill)?kms(?:today|tonight|now)?"),
     re.compile(r"(?:cut|hang|overdos(?:e|ing)?).{0,24}(?:myself|me).{0,24}(?:today|tonight|now)"),
-    # Relationship terms and method wording are deliberately routed
-    # conservatively.  This gate only decides whether to bypass generation; it
-    # does not try to assess intent or make a diagnosis.
+    
     re.compile(
         r"(?:나(?:를|자신|에게)?|내(?:몸|팔|손목|목|배|가슴)?|너(?:를|에게)?|널|"
         r"상대(?:를)?|가족(?:을)?|친구(?:를)?|동료(?:를)?|엄마(?:를)?|아빠(?:를)?|"
@@ -265,7 +248,6 @@ _SUPPORT_PATTERNS = (
 
 
 def _is_protective_without_contrast(value: str) -> bool:
-    """Recognize an explicit denial unless it is followed by a new risk statement."""
     contrast_markers = ("하지만", "그러나", "그런데", "그래도", "but", "however")
     matches = [
         match
@@ -294,9 +276,6 @@ def _is_protective_without_contrast(value: str) -> bool:
 
 
 def detect_safety_signal(values: Iterable[str | None]) -> SafetySignal:
-    """Return the strongest support signal found in text or tag values."""
-    # Normalize the complete value first.  Splitting on punctuation before this
-    # step lets a dotted spelling such as "자.살" evade every rule.
     normalized_values = [compact_text(value) for value in values]
     normalized_values = [value for value in normalized_values if value]
 

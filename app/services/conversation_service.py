@@ -1,5 +1,3 @@
-"""Stateless follow-up conversation generation."""
-
 from __future__ import annotations
 
 import asyncio

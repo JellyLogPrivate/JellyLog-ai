@@ -1,5 +1,3 @@
-"""Request and response contracts for stateless follow-up conversations."""
-
 from __future__ import annotations
 
 import re
@@ -16,14 +14,12 @@ class ConversationSchema(BaseModel):
 
 
 class ConversationMessage(ConversationSchema):
-    """A previously displayed turn supplied by the general server."""
 
     role: Literal["user", "assistant"]
     content: str = Field(min_length=1, max_length=800)
 
 
 class ConversationReplyRequest(ConversationSchema):
-    """All state is supplied by the caller; this service does not store turns."""
 
     conversation_id: str | None = Field(default=None, min_length=1, max_length=64)
     user_name: str = Field(min_length=1, max_length=20)
