@@ -153,6 +153,14 @@ class Settings:
                 raise RuntimeError("INTERNAL_API_KEY는 ASCII 문자로 설정해야 합니다.") from exc
             if len(self.INTERNAL_API_KEY) < 16:
                 raise RuntimeError("INTERNAL_API_KEY는 16자 이상으로 설정해야 합니다.")
+        if self.GEMINI_API_KEY is not None:
+            try:
+                self.GEMINI_API_KEY.encode("ascii")
+            except UnicodeEncodeError as exc:
+                raise RuntimeError(
+                    "GEMINI_API_KEY에 ASCII 이외 문자가 포함되어 있습니다. "
+                    "Google AI Studio에서 발급한 키를 서식 없이 다시 입력하세요."
+                ) from exc
         if self.MAX_DECODED_PCM_BYTES > 20 * 1024 * 1024:
             raise RuntimeError(
                 "MAX_AUDIO_DURATION_SECONDS와 AUDIO_ANALYSIS_SAMPLE_RATE_HZ 조합은 "
