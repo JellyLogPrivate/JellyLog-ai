@@ -32,7 +32,8 @@ class Settings:
     OLLAMA_HOST: str = os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
 
     OLLAMA_TIMEOUT: float = _float_env("OLLAMA_TIMEOUT", 8.0, minimum=1.0, maximum=120.0)
-    REPORT_OLLAMA_TIMEOUT: float = _float_env("REPORT_OLLAMA_TIMEOUT", 15.0, minimum=1.0, maximum=180.0)
+    # CPU 환경에서도 리포트 분석·생성이 완료될 수 있도록 대기 시간을 충분히 둠.
+    REPORT_OLLAMA_TIMEOUT: float = _float_env("REPORT_OLLAMA_TIMEOUT", 60.0, minimum=1.0, maximum=180.0)
     LLM_QUEUE_TIMEOUT_SECONDS: float = _float_env("LLM_QUEUE_TIMEOUT_SECONDS", 2.0, minimum=0.1, maximum=30.0)
     MAX_CONCURRENT_LLM_CALLS: int = _int_env("MAX_CONCURRENT_LLM_CALLS", 1, minimum=1, maximum=16)
     QUESTION_OLLAMA_NUM_CTX: int = _int_env(
