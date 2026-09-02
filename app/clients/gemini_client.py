@@ -1,5 +1,3 @@
-"""Gemini Developer API를 기존 서비스 계층에 연결하는 비동기 어댑터."""
-
 from __future__ import annotations
 
 from typing import Any, Protocol
@@ -8,8 +6,46 @@ from google import genai
 from google.genai import types
 
 
+def _simplify_response_schema(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_simplify_response_schema(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+
+    if "$ref" in value:
+        return {"$ref": value["$ref"]}
+
+    simplified: dict[str, Any] = {}
+    if "type" in value:
+        simplified["type"] = value["type"]
+    if "properties" in value:
+        simplified["properties"] = {
+            name: _simplify_response_schema(schema)
+            for name, schema in value["properties"].items()
+        }
+    if "required" in value:
+        simplified["required"] = value["required"]
+    if "items" in value:
+        simplified["items"] = _simplify_response_schema(value["items"])
+    if "$defs" in value:
+        simplified["$defs"] = {
+            name: _simplify_response_schema(schema)
+            for name, schema in value["$defs"].items()
+        }
+    if "anyOf" in value:
+        variants = [
+            _simplify_response_schema(schema)
+            for schema in value["anyOf"]
+            if schema.get("type") != "null"
+        ]
+        if len(variants) == 1:
+            return variants[0]
+        if variants:
+            simplified["anyOf"] = variants
+    return simplified
+
+
 class LlmClient(Protocol):
-    """질문·대화·리포트 서비스가 사용하는 최소 생성 인터페이스."""
 
     async def chat(
         self,
@@ -82,7 +118,7 @@ class GeminiAsyncClient:
         }
         if format is not None:
             config["response_mime_type"] = "application/json"
-            config["response_json_schema"] = format
+            config["response_json_schema"] = _simplify_response_schema(format)
 
         response = await self._get_async_client().models.generate_content(
             model=model,
