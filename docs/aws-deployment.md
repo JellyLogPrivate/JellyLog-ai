@@ -3,7 +3,8 @@
 ```text
 일반 서버 EC2 ── 보안 그룹 허용 ── AI 서버 EC2:8000
                                       ├─ FastAPI
-                                      └─ Ollama:127.0.0.1:11434
+                                      ├─ Gemini Developer API: HTTPS
+                                      └─ FFmpeg: 음성 메트릭 추출
 ```
 
 ## 1. 서버 파일과 Python 환경 준비
@@ -17,7 +18,7 @@ venv/bin/pip install --upgrade pip
 venv/bin/pip install -r requirements.txt
 ```
 
-FFmpeg와 Ollama는 AI 서버 EC2에 설치해야 함. Ollama는 systemd 서비스로 실행되는 상태여야 함.
+FFmpeg는 AI 서버 EC2에 설치해야 함. Gemini Developer API를 사용하므로 Ollama 설치·모델 다운로드·별도 Ollama 서비스는 필요하지 않음. AI 서버에서 외부 HTTPS(443) 통신은 허용되어야 함.
 
 ## 2. 실제 환경 파일 만들기
 
@@ -26,8 +27,7 @@ FFmpeg와 Ollama는 AI 서버 EC2에 설치해야 함. Ollama는 systemd 서비�
 ```bash
 sudo mkdir -p /etc/jellylog-ai
 sudo cp /opt/jellylog-ai-server/.env.example /etc/jellylog-ai/ai-server.env
-sudo cp /opt/jellylog-ai-server/deploy/ollama.env.example /etc/jellylog-ai/ollama.env
-sudo chmod 600 /etc/jellylog-ai/ai-server.env /etc/jellylog-ai/ollama.env
+sudo chmod 600 /etc/jellylog-ai/ai-server.env
 sudo nano /etc/jellylog-ai/ai-server.env
 ```
 
@@ -39,27 +39,9 @@ openssl rand -hex 32
 
 일반 서버의 `AI_SERVER_KEY`에도 같은 값을 저장함. 일반 서버는 AI API 요청마다 `X-AI-Server-Key` 헤더에 이 값을 넣어야 함.
 
-## 3. Ollama 메모리 제한 적용
+`GEMINI_API_KEY`에는 Gemini Developer API 키를 입력함. 키는 Git, 로그, 일반 서버 환경 변수에 저장하지 않음. `GEMINI_MODEL`은 기본값인 `gemini-2.5-flash`를 사용함.
 
-Ollama 서비스 override를 설치하고 재시작함.
-
-```bash
-sudo mkdir -p /etc/systemd/system/ollama.service.d
-sudo cp /opt/jellylog-ai-server/deploy/ollama-jellylog.conf /etc/systemd/system/ollama.service.d/jellylog-ai.conf
-sudo systemctl daemon-reload
-sudo systemctl restart ollama
-```
-
-`ollama.env`의 기본값은 context 8K, 병렬 요청 1개, 로드 모델 1개임. 메모리가 계속 부족하면 `OLLAMA_CONTEXT_LENGTH=4096`으로 낮추고 리포트 fallback 비율을 확인함.
-
-E2B QAT 모델을 내려받음. 공식 Linux 설치가 `ollama` 사용자를 만들었다면 그 사용자로 실행함.
-
-```bash
-sudo -u ollama -H ollama pull gemma4:e2b-it-qat
-sudo -u ollama -H ollama ps
-```
-
-## 4. AI 서버 systemd 서비스 적용
+## 3. AI 서버 systemd 서비스 적용
 
 ```bash
 sudo cp /opt/jellylog-ai-server/deploy/jellylog-ai.service /etc/systemd/system/jellylog-ai.service
@@ -91,4 +73,4 @@ venv/bin/pip install -r requirements.txt
 sudo systemctl restart jellylog-ai
 ```
 
-Ollama 모델이나 `ollama.env`를 바꿨으면 `sudo systemctl restart ollama`도 실행함.
+Gemini API 키·모델·시간 제한을 바꿨으면 `sudo systemctl restart jellylog-ai`를 실행함.

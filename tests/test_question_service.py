@@ -43,7 +43,7 @@ class QuestionServiceTests(unittest.TestCase):
         self.assertEqual(result.question, "오늘 퇴근한 뒤 가장 먼저 하고 싶은 일은 뭐야?")
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(
-            client.calls[0]["options"]["num_ctx"], settings.QUESTION_OLLAMA_NUM_CTX
+            client.calls[0]["options"]["max_output_tokens"], 128
         )
 
     def test_self_check_context_is_sent_as_tone_only_input(self) -> None:

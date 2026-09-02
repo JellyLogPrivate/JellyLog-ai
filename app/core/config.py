@@ -28,23 +28,16 @@ class Settings:
     VERSION: str = "1.0.0"
     APP_ENV: str = os.getenv("APP_ENV", "production").strip().lower()
 
-    OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "gemma4:e2b-it-qat").strip()
-    OLLAMA_HOST: str = os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
-
-    OLLAMA_TIMEOUT: float = _float_env("OLLAMA_TIMEOUT", 8.0, minimum=1.0, maximum=120.0)
-    # CPU 환경에서도 리포트 분석·생성이 완료될 수 있도록 대기 시간을 충분히 둠.
-    REPORT_OLLAMA_TIMEOUT: float = _float_env("REPORT_OLLAMA_TIMEOUT", 60.0, minimum=1.0, maximum=180.0)
+    GEMINI_API_KEY: str | None = os.getenv("GEMINI_API_KEY", "").strip() or None
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    GEMINI_TIMEOUT_SECONDS: float = _float_env(
+        "GEMINI_TIMEOUT_SECONDS", 30.0, minimum=1.0, maximum=120.0
+    )
+    GEMINI_REPORT_TIMEOUT_SECONDS: float = _float_env(
+        "GEMINI_REPORT_TIMEOUT_SECONDS", 60.0, minimum=1.0, maximum=180.0
+    )
     LLM_QUEUE_TIMEOUT_SECONDS: float = _float_env("LLM_QUEUE_TIMEOUT_SECONDS", 2.0, minimum=0.1, maximum=30.0)
     MAX_CONCURRENT_LLM_CALLS: int = _int_env("MAX_CONCURRENT_LLM_CALLS", 1, minimum=1, maximum=16)
-    QUESTION_OLLAMA_NUM_CTX: int = _int_env(
-        "QUESTION_OLLAMA_NUM_CTX", 2_048, minimum=1_024, maximum=32_768
-    )
-    CONVERSATION_OLLAMA_NUM_CTX: int = _int_env(
-        "CONVERSATION_OLLAMA_NUM_CTX", 4_096, minimum=1_024, maximum=32_768
-    )
-    REPORT_OLLAMA_NUM_CTX: int = _int_env(
-        "REPORT_OLLAMA_NUM_CTX", 8_192, minimum=2_048, maximum=32_768
-    )
     MAX_GENERATION_RETRIES: int = _int_env("MAX_GENERATION_RETRIES", 3, minimum=1, maximum=5)
     MAX_REPORT_GENERATION_RETRIES: int = _int_env("MAX_REPORT_GENERATION_RETRIES", 1, minimum=1, maximum=3)
 
@@ -149,10 +142,8 @@ class Settings:
     def __init__(self) -> None:
         if self.APP_ENV not in {"local", "development", "staging", "production"}:
             raise RuntimeError("APP_ENV는 local, development, staging, production 중 하나여야 합니다.")
-        if not self.OLLAMA_MODEL:
-            raise RuntimeError("OLLAMA_MODEL은 비워둘 수 없습니다.")
-        if not self.OLLAMA_HOST:
-            raise RuntimeError("OLLAMA_HOST는 비워둘 수 없습니다.")
+        if not self.GEMINI_MODEL:
+            raise RuntimeError("GEMINI_MODEL은 비워둘 수 없습니다.")
         if not self.FFMPEG_BINARY:
             raise RuntimeError("FFMPEG_BINARY는 비워둘 수 없습니다.")
         if self.INTERNAL_API_KEY is not None:
@@ -169,6 +160,8 @@ class Settings:
             )
         if self.APP_ENV != "local" and self.INTERNAL_API_KEY is None:
             raise RuntimeError("local이 아닌 환경에서는 INTERNAL_API_KEY가 필요합니다.")
+        if self.APP_ENV != "local" and self.GEMINI_API_KEY is None:
+            raise RuntimeError("local이 아닌 환경에서는 GEMINI_API_KEY가 필요합니다.")
 
 
 settings = Settings()

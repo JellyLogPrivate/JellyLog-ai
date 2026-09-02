@@ -51,7 +51,7 @@ class ConversationServiceTests(unittest.TestCase):
         self.assertIn("오늘 퇴근 후 가장 먼저 떠오른 장면은 무엇이야?", llm_prompt)
         self.assertNotIn("conversation-20260820-01", llm_prompt)
         self.assertEqual(
-            client.calls[0]["options"]["num_ctx"], settings.CONVERSATION_OLLAMA_NUM_CTX
+            client.calls[0]["options"]["max_output_tokens"], 220
         )
 
     def test_safety_signal_in_history_or_current_message_skips_llm_and_returns_support(self) -> None:
