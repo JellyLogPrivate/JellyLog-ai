@@ -168,6 +168,38 @@ class ConversationServiceTests(unittest.TestCase):
         self.assertEqual(result.generation_mode, "llm")
         self.assertEqual(len(client.calls), 2)
 
+    def test_unchanged_rejected_review_uses_gemini_rewrite(self) -> None:
+        class RepairClient:
+            def __init__(self) -> None:
+                self.calls: list[dict] = []
+
+            async def chat(self, **kwargs):
+                self.calls.append(kwargs)
+                if kwargs.get("format") is not None:
+                    return {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "is_complete": False,
+                                    "reply": "주환님께 고마움을",
+                                },
+                                ensure_ascii=False,
+                            )
+                        }
+                    }
+                if len(self.calls) == 1:
+                    return {"message": {"content": "주환님께 고마움을"}}
+                return {"message": {"content": "고마운 마음을 전하고 싶었구나."}}
+
+        client = RepairClient()
+        service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
+
+        result = asyncio.run(service.generate_reply(self._request()))
+
+        self.assertEqual(result.reply, "고마운 마음을 전하고 싶었구나.")
+        self.assertEqual(result.generation_mode, "llm")
+        self.assertEqual(len(client.calls), 3)
+
     def test_short_complete_korean_reply_is_not_mistaken_for_an_incomplete_phrase(self) -> None:
         self.assertEqual(ConversationService._clean_reply("잘 버텨"), "잘 버텨")
         self.assertEqual(ConversationService._clean_reply("조금 더 말해"), "조금 더 말해")
