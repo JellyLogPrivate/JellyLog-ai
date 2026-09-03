@@ -124,6 +124,28 @@ class ConversationServiceTests(unittest.TestCase):
                 self.assertNotIn("약", result.reply)
                 self.assertGreaterEqual(len(client.calls), 1)
 
+    def test_incomplete_llm_reply_is_retried_before_returning_a_completed_sentence(self) -> None:
+        class SequentialClient:
+            def __init__(self) -> None:
+                self.responses = [
+                    "집에 오자마자 밥부터",
+                    "밥을 챙겨 먹었다니 다행이야. 오늘 식사는 어땠어?",
+                ]
+                self.calls: list[dict] = []
+
+            async def chat(self, **kwargs):
+                self.calls.append(kwargs)
+                return {"message": {"content": self.responses.pop(0)}}
+
+        client = SequentialClient()
+        service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
+
+        result = asyncio.run(service.generate_reply(self._request(user_message="밥먹었어")))
+
+        self.assertEqual(result.reply, "밥을 챙겨 먹었다니 다행이야. 오늘 식사는 어땠어?")
+        self.assertEqual(result.generation_mode, "llm")
+        self.assertEqual(len(client.calls), 2)
+
 
 class ConversationEndpointTests(unittest.TestCase):
     @staticmethod
