@@ -25,18 +25,6 @@ class FakeOllamaClient:
         self.calls.append(kwargs)
         if kwargs.get("format") is not None:
             request = self._parse_user_prompt(kwargs["messages"][1]["content"])
-            if "candidate_reply" in request:
-                return {
-                    "message": {
-                        "content": json.dumps(
-                            {
-                                "is_complete": True,
-                                "reply": request["candidate_reply"],
-                            },
-                            ensure_ascii=False,
-                        )
-                    }
-                }
             return {
                 "message": {
                     "content": json.dumps(
@@ -193,6 +181,39 @@ class ConversationServiceTests(unittest.TestCase):
         self.assertEqual(result.generation_mode, "llm")
         self.assertEqual(len(client.calls), 2)
 
+    def test_unstructured_generation_response_is_retried(self) -> None:
+        class SequentialClient:
+            def __init__(self) -> None:
+                self.calls: list[dict] = []
+
+            async def chat(self, **kwargs):
+                self.calls.append(kwargs)
+                if len(self.calls) == 1:
+                    return {"message": {"content": "그랬구나. 조금 편안했겠어."}}
+                return {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "intent": "continuation",
+                                "evidence": ["음악을 들으니 조금 편안했다는 사용자 말"],
+                                "missing_context": [],
+                                "inference_risk": "low",
+                                "reply": "음악을 들으며 조금 편안해졌구나.",
+                            },
+                            ensure_ascii=False,
+                        )
+                    }
+                }
+
+        client = SequentialClient()
+        service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
+
+        result = asyncio.run(service.generate_reply(self._request()))
+
+        self.assertEqual(result.reply, "음악을 들으며 조금 편안해졌구나.")
+        self.assertEqual(result.generation_mode, "llm")
+        self.assertEqual(len(client.calls), 2)
+
     def test_assistant_call_can_use_high_reasoning_without_over_inference(self) -> None:
         client = FakeOllamaClient("응, 듣고 있어. 무슨 이야기부터 해볼까?")
         service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
@@ -235,6 +256,7 @@ class ConversationServiceTests(unittest.TestCase):
         self.assertEqual(result.reply, "집에 오자마자 밥부터 챙겼구나.")
         self.assertEqual(result.generation_mode, "llm")
         self.assertEqual(len(client.calls), 2)
+        self.assertEqual(client.calls[1]["options"]["temperature"], 0.7)
 
     def test_short_complete_korean_reply_is_not_mistaken_for_an_incomplete_phrase(self) -> None:
         self.assertEqual(ConversationService._clean_reply("잘 버텨"), "잘 버텨")
@@ -242,7 +264,9 @@ class ConversationServiceTests(unittest.TestCase):
         self.assertEqual(ConversationService._clean_reply("집에 오자마자 밥부터"), "집에 오자마자 밥부터")
         self.assertTrue(ConversationService._is_complete_reply("잘 버텨"))
         self.assertTrue(ConversationService._is_complete_reply("조금 더 말해"))
+        self.assertTrue(ConversationService._is_complete_reply("집에 오자마자 밥부터 챙겼구나."))
         self.assertFalse(ConversationService._is_complete_reply("집에 오자마자 밥부터"))
+        self.assertFalse(ConversationService._is_complete_reply("집에 오자마자 밥부터."))
 
 
 class ConversationEndpointTests(unittest.TestCase):
