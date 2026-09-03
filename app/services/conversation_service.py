@@ -93,6 +93,7 @@ _DIRECT_HARM_REPLY_PATTERNS = (
 )
 _REPLY_WHITESPACE = re.compile(r"\s+")
 _HANGUL = re.compile(r"[가-힣]")
+_KOREAN_REPLY_ENDING = re.compile(r"(?:[.!?…。]|요|다|네|지|까|어|아|나|군|죠|래|줘|워|음|함|임)$")
 
 
 @dataclass(frozen=True)
@@ -197,6 +198,8 @@ class ConversationService:
         if len(_HANGUL.findall(reply)) < 2:
             return None
         if any(token in reply for token in ("```", "#", "*", "<", ">")):
+            return None
+        if not _KOREAN_REPLY_ENDING.search(reply):
             return None
         return reply
 
