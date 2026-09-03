@@ -15,16 +15,37 @@ class FakeOllamaClient:
         self.content = content
         self.calls: list[dict] = []
 
+    @staticmethod
+    def _parse_user_prompt(content: str) -> dict:
+        if "[대화 데이터]\n" not in content:
+            return json.loads(content)
+        return json.loads(content.split("[대화 데이터]\n", 1)[1].split("\n\n", 1)[0])
+
     async def chat(self, **kwargs):
         self.calls.append(kwargs)
         if kwargs.get("format") is not None:
-            review_request = json.loads(kwargs["messages"][1]["content"])
+            request = self._parse_user_prompt(kwargs["messages"][1]["content"])
+            if "candidate_reply" in request:
+                return {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "is_complete": True,
+                                "reply": request["candidate_reply"],
+                            },
+                            ensure_ascii=False,
+                        )
+                    }
+                }
             return {
                 "message": {
                     "content": json.dumps(
                         {
-                            "is_complete": True,
-                            "reply": review_request["candidate_reply"],
+                            "intent": "continuation",
+                            "evidence": [request["conversation"][-1]["content"]],
+                            "missing_context": [],
+                            "inference_risk": "low",
+                            "reply": self.content,
                         },
                         ensure_ascii=False,
                     )
@@ -60,13 +81,14 @@ class ConversationServiceTests(unittest.TestCase):
         self.assertEqual(result.conversation_status, "ongoing")
         self.assertEqual(result.safety.level, "normal")
         self.assertTrue(result.can_continue)
-        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(len(client.calls), 1)
         llm_prompt = client.calls[0]["messages"][1]["content"]
         self.assertIn("오늘 퇴근 후 가장 먼저 떠오른 장면은 무엇이야?", llm_prompt)
         self.assertNotIn("conversation-20260820-01", llm_prompt)
         self.assertEqual(
             client.calls[0]["options"]["max_output_tokens"], 512
         )
+        self.assertEqual(client.calls[0]["options"]["temperature"], 0.7)
 
     def test_safety_signal_in_history_or_current_message_skips_llm_and_returns_support(self) -> None:
         cases = [
@@ -138,37 +160,50 @@ class ConversationServiceTests(unittest.TestCase):
                 self.assertNotIn("약", result.reply)
                 self.assertGreaterEqual(len(client.calls), 1)
 
-    def test_incomplete_llm_reply_is_retried_before_returning_a_completed_sentence(self) -> None:
+    def test_structured_reasoning_retries_before_returning_a_valid_reply(self) -> None:
         class SequentialClient:
             def __init__(self) -> None:
                 self.calls: list[dict] = []
 
             async def chat(self, **kwargs):
                 self.calls.append(kwargs)
-                if kwargs.get("format") is not None:
-                    return {
-                        "message": {
-                            "content": json.dumps(
-                                {
-                                    "is_complete": False,
-                                    "reply": "밥을 챙겨 먹었다니 다행이야. 오늘 식사는 어땠어?",
-                                },
-                                ensure_ascii=False,
-                            )
-                        }
+                if len(self.calls) == 1:
+                    return {"message": {"content": "{}"}}
+                return {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "intent": "continuation",
+                                "evidence": ["사용자가 밥먹었다고 말함"],
+                                "missing_context": [],
+                                "inference_risk": "low",
+                                "reply": "밥을 먹었다는 말이 반갑게 들려. 오늘 식사는 어땠어?",
+                            },
+                            ensure_ascii=False,
+                        )
                     }
-                return {"message": {"content": "집에 오자마자 밥부터"}}
+                }
 
         client = SequentialClient()
         service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
 
         result = asyncio.run(service.generate_reply(self._request(user_message="밥먹었어")))
 
-        self.assertEqual(result.reply, "밥을 챙겨 먹었다니 다행이야. 오늘 식사는 어땠어?")
+        self.assertEqual(result.reply, "밥을 먹었다는 말이 반갑게 들려. 오늘 식사는 어땠어?")
         self.assertEqual(result.generation_mode, "llm")
         self.assertEqual(len(client.calls), 2)
 
-    def test_unchanged_rejected_review_uses_gemini_rewrite(self) -> None:
+    def test_assistant_call_can_use_high_reasoning_without_over_inference(self) -> None:
+        client = FakeOllamaClient("응, 듣고 있어. 무슨 이야기부터 해볼까?")
+        service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
+
+        result = asyncio.run(service.generate_reply(self._request(messages=[], user_message="제제야")))
+
+        self.assertEqual(result.reply, "응, 듣고 있어. 무슨 이야기부터 해볼까?")
+        self.assertEqual(result.generation_mode, "llm")
+        self.assertEqual(client.calls[0]["options"]["temperature"], 0.7)
+
+    def test_incomplete_structured_reply_is_rewritten_before_returning(self) -> None:
         class RepairClient:
             def __init__(self) -> None:
                 self.calls: list[dict] = []
@@ -180,30 +215,34 @@ class ConversationServiceTests(unittest.TestCase):
                         "message": {
                             "content": json.dumps(
                                 {
-                                    "is_complete": False,
-                                    "reply": "주환님께 고마움을",
+                                    "intent": "continuation",
+                                    "evidence": ["사용자가 밥먹었다고 말함"],
+                                    "missing_context": [],
+                                    "inference_risk": "low",
+                                    "reply": "집에 오자마자 밥부터",
                                 },
                                 ensure_ascii=False,
                             )
                         }
                     }
-                if len(self.calls) == 1:
-                    return {"message": {"content": "주환님께 고마움을"}}
-                return {"message": {"content": "고마운 마음을 전하고 싶었구나."}}
+                return {"message": {"content": "집에 오자마자 밥부터 챙겼구나."}}
 
         client = RepairClient()
         service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
 
-        result = asyncio.run(service.generate_reply(self._request()))
+        result = asyncio.run(service.generate_reply(self._request(user_message="밥먹었어")))
 
-        self.assertEqual(result.reply, "고마운 마음을 전하고 싶었구나.")
+        self.assertEqual(result.reply, "집에 오자마자 밥부터 챙겼구나.")
         self.assertEqual(result.generation_mode, "llm")
-        self.assertEqual(len(client.calls), 3)
+        self.assertEqual(len(client.calls), 2)
 
     def test_short_complete_korean_reply_is_not_mistaken_for_an_incomplete_phrase(self) -> None:
         self.assertEqual(ConversationService._clean_reply("잘 버텨"), "잘 버텨")
         self.assertEqual(ConversationService._clean_reply("조금 더 말해"), "조금 더 말해")
         self.assertEqual(ConversationService._clean_reply("집에 오자마자 밥부터"), "집에 오자마자 밥부터")
+        self.assertTrue(ConversationService._is_complete_reply("잘 버텨"))
+        self.assertTrue(ConversationService._is_complete_reply("조금 더 말해"))
+        self.assertFalse(ConversationService._is_complete_reply("집에 오자마자 밥부터"))
 
 
 class ConversationEndpointTests(unittest.TestCase):
@@ -239,7 +278,7 @@ class ConversationEndpointTests(unittest.TestCase):
         self.assertEqual(body["data"]["reply"], "음악을 들으며 잠깐 편안했던 시간이 있었구나.")
         self.assertTrue(body["data"]["can_continue"])
         self.assertEqual(body["data"]["safety"]["level"], "normal")
-        self.assertEqual(len(fake_client.calls), 2)
+        self.assertEqual(len(fake_client.calls), 1)
 
     def test_reply_endpoint_rejects_unknown_request_fields(self) -> None:
         payload = self._payload()

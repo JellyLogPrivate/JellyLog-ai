@@ -97,6 +97,22 @@ _DIRECT_HARM_REPLY_PATTERNS = (
 )
 _REPLY_WHITESPACE = re.compile(r"\s+")
 _HANGUL = re.compile(r"[가-힣]")
+_SENTENCE_END_PUNCTUATION = re.compile(r"[.!?。！？]$")
+_COMPLETE_KOREAN_ENDING = re.compile(
+    r"(?:"
+    r"다|요|야|어|아|네|지|죠|구나|군요|네요|나요|가요|"
+    r"했어|했구나|였어|였구나|있어|있구나|없어|없구나|"
+    r"같아|같구나|싶어|싶구나|들려|느껴져|보여|괜찮아|"
+    r"해|줘|봐|말해|버텨"
+    r")$"
+)
+_INCOMPLETE_KOREAN_ENDING = re.compile(
+    r"(?:"
+    r"은|는|이|가|을|를|에|에서|에게|한테|께|으로|로|"
+    r"와|과|랑|하고|의|만|도|부터|까지|보다|처럼|마다|밖에|"
+    r"마저|조차|이라|라서|하면서|하며|하고서|한 채|중에"
+    r")$"
+)
 _CONVERSATION_REVIEW_SCHEMA = {
     "type": "object",
     "properties": {
@@ -104,6 +120,32 @@ _CONVERSATION_REVIEW_SCHEMA = {
         "reply": {"type": "string"},
     },
     "required": ["is_complete", "reply"],
+}
+_CONVERSATION_GENERATION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "intent": {
+            "type": "string",
+            "enum": ["user_answer", "assistant_call", "clarification", "continuation", "other"],
+        },
+        "evidence": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+            "maxItems": 3,
+        },
+        "missing_context": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 3,
+        },
+        "inference_risk": {
+            "type": "string",
+            "enum": ["low", "medium", "high"],
+        },
+        "reply": {"type": "string"},
+    },
+    "required": ["intent", "evidence", "missing_context", "inference_risk", "reply"],
 }
 
 
@@ -136,19 +178,34 @@ class ConversationService:
             return self._fallback_result()
 
         for attempt in range(1, settings.MAX_GENERATION_RETRIES + 1):
-            raw_reply = await self._call_llm(user_prompt, attempt)
+            raw_reply = await self._call_llm(
+                user_prompt,
+                attempt,
+                options={
+                    "temperature": 0.7,
+                    "top_p": 0.9,
+                    "max_output_tokens": 512,
+                },
+                format=_CONVERSATION_GENERATION_SCHEMA,
+            )
             if raw_reply is None:
                 continue
-            reply = self._clean_reply(raw_reply)
+            reply = self._extract_structured_reply(raw_reply)
             if reply is None or self._contains_prohibited_reply(reply):
                 logger.warning("Conversation LLM attempt %d produced an unsafe or invalid reply.", attempt)
                 continue
-            reviewed_reply = await self._review_reply(req, reply, attempt)
-            if reviewed_reply is None or self._contains_prohibited_reply(reviewed_reply):
-                logger.warning("Conversation LLM attempt %d failed reply quality review.", attempt)
-                continue
+            if not self._is_complete_reply(reply):
+                logger.warning("Conversation LLM attempt %d produced an incomplete reply; requesting a rewrite.", attempt)
+                reply = await self._repair_reply(req, reply, attempt)
+                if (
+                    reply is None
+                    or not self._is_complete_reply(reply)
+                    or self._contains_prohibited_reply(reply)
+                ):
+                    logger.warning("Conversation rewrite attempt %d produced an unsafe or invalid reply.", attempt)
+                    continue
             return ConversationReplyResult(
-                reply=reviewed_reply,
+                reply=reply,
                 generation_mode="llm",
                 conversation_status="ongoing",
             )
@@ -301,6 +358,44 @@ class ConversationService:
         return reply
 
     @staticmethod
+    def _is_complete_reply(reply: str) -> bool:
+        stripped = reply.strip()
+        if _SENTENCE_END_PUNCTUATION.search(stripped):
+            return True
+        if _INCOMPLETE_KOREAN_ENDING.search(stripped):
+            return False
+        return bool(_COMPLETE_KOREAN_ENDING.search(stripped))
+
+    @classmethod
+    def _extract_structured_reply(cls, raw_reply: object) -> str | None:
+        if not isinstance(raw_reply, str):
+            return None
+        try:
+            payload = json.loads(raw_reply)
+        except json.JSONDecodeError:
+            return cls._clean_reply(raw_reply)
+        if not isinstance(payload, dict):
+            return None
+
+        intent = payload.get("intent")
+        inference_risk = payload.get("inference_risk")
+        evidence = payload.get("evidence")
+        missing_context = payload.get("missing_context")
+        if intent not in {"user_answer", "assistant_call", "clarification", "continuation", "other"}:
+            return None
+        if inference_risk not in {"low", "medium", "high"}:
+            return None
+        if not isinstance(evidence, list) or not 1 <= len(evidence) <= 3:
+            return None
+        if not all(isinstance(item, str) and item.strip() for item in evidence):
+            return None
+        if not isinstance(missing_context, list) or len(missing_context) > 3:
+            return None
+        if not all(isinstance(item, str) and item.strip() for item in missing_context):
+            return None
+        return cls._clean_reply(payload.get("reply"))
+
+    @staticmethod
     def _contains_prohibited_reply(reply: str) -> bool:
         normalized = compact_text(reply)
         return (
@@ -313,7 +408,7 @@ class ConversationService:
     @staticmethod
     def _fallback_result() -> ConversationReplyResult:
         return ConversationReplyResult(
-            reply="말해줘서 고마워. 지금 마음에 남아 있는 부분을 조금 더 이야기해도 괜찮아.",
+            reply="응, 듣고 있어. 편하게 이어서 말해줘.",
             generation_mode="fallback",
             conversation_status="ongoing",
         )
