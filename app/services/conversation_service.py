@@ -9,7 +9,10 @@ from typing import Literal
 
 from app.clients.gemini_client import LlmClient
 from app.core.config import settings
-from app.core.prompts import SYSTEM_CONVERSATION_PROMPT
+from app.core.prompts import (
+    SYSTEM_CONVERSATION_PROMPT,
+    SYSTEM_CONVERSATION_REVIEW_PROMPT,
+)
 from app.schemas.conversation_schema import (
     ConversationReplyRequest,
     ConversationSafety,
@@ -93,24 +96,14 @@ _DIRECT_HARM_REPLY_PATTERNS = (
 )
 _REPLY_WHITESPACE = re.compile(r"\s+")
 _HANGUL = re.compile(r"[가-힣]")
-_INCOMPLETE_REPLY_ENDINGS = (
-    "부터",
-    "에게",
-    "에서",
-    "으로",
-    "하고",
-    "하며",
-    "면서",
-    "이고",
-    "인데",
-    "지만",
-    "거나",
-    "라고",
-    "때문에",
-    "위해",
-    "처럼",
-    "대한",
-)
+_CONVERSATION_REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "is_complete": {"type": "boolean"},
+        "reply": {"type": "string"},
+    },
+    "required": ["is_complete", "reply"],
+}
 
 
 @dataclass(frozen=True)
@@ -149,8 +142,12 @@ class ConversationService:
             if reply is None or self._contains_prohibited_reply(reply):
                 logger.warning("Conversation LLM attempt %d produced an unsafe or invalid reply.", attempt)
                 continue
+            reviewed_reply = await self._review_reply(req, reply, attempt)
+            if reviewed_reply is None or self._contains_prohibited_reply(reviewed_reply):
+                logger.warning("Conversation LLM attempt %d failed reply quality review.", attempt)
+                continue
             return ConversationReplyResult(
-                reply=reply,
+                reply=reviewed_reply,
                 generation_mode="llm",
                 conversation_status="ongoing",
             )
@@ -175,7 +172,16 @@ class ConversationService:
             "이번 사용자 메시지에 이어질 짧고 다정한 답변만 작성하세요."
         )
 
-    async def _call_llm(self, user_prompt: str, attempt: int) -> str | None:
+    async def _call_llm(
+        self,
+        user_prompt: str,
+        attempt: int,
+        *,
+        system_prompt: str = SYSTEM_CONVERSATION_PROMPT,
+        options: dict[str, float | int] | None = None,
+        format: dict[str, object] | None = None,
+        operation: str = "Conversation LLM",
+    ) -> str | None:
         acquired = False
         try:
             await asyncio.wait_for(
@@ -186,37 +192,80 @@ class ConversationService:
                 self._client.chat(
                     model=settings.GEMINI_MODEL,
                     messages=[
-                        {"role": "system", "content": SYSTEM_CONVERSATION_PROMPT},
+                        {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_prompt},
                     ],
-                    options={
+                    options=options or {
                         "temperature": 0.45,
                         "top_p": 0.9,
-                        "max_output_tokens": 220,
+                        "max_output_tokens": 512,
                     },
+                    format=format,
                 ),
                 timeout=settings.GEMINI_TIMEOUT_SECONDS,
             )
             return response["message"]["content"].strip()
         except asyncio.TimeoutError:
-            logger.warning("Conversation LLM attempt %d exceeded the queue or response timeout.", attempt)
+            logger.warning("%s attempt %d exceeded the queue or response timeout.", operation, attempt)
         except Exception:
-            logger.exception("Conversation LLM attempt %d failed.", attempt)
+            logger.exception("%s attempt %d failed.", operation, attempt)
         finally:
             if acquired:
                 self._semaphore.release()
         return None
 
+    async def _review_reply(
+        self,
+        req: ConversationReplyRequest,
+        candidate_reply: str,
+        attempt: int,
+    ) -> str | None:
+        review_prompt = json.dumps(
+            {
+                "user_message": req.user_message,
+                "candidate_reply": candidate_reply,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        raw_review = await self._call_llm(
+            review_prompt,
+            attempt,
+            system_prompt=SYSTEM_CONVERSATION_REVIEW_PROMPT,
+            options={
+                "temperature": 0.1,
+                "top_p": 0.5,
+                "max_output_tokens": 256,
+            },
+            format=_CONVERSATION_REVIEW_SCHEMA,
+            operation="Conversation reply review",
+        )
+        if raw_review is None:
+            return None
+
+        try:
+            review = json.loads(raw_review)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(review, dict) or not isinstance(review.get("is_complete"), bool):
+            return None
+        reviewed_reply = self._clean_reply(review.get("reply"))
+        if reviewed_reply is None:
+            return None
+        if not review["is_complete"] and reviewed_reply == candidate_reply:
+            return None
+        return reviewed_reply
+
     @staticmethod
-    def _clean_reply(raw_reply: str) -> str | None:
+    def _clean_reply(raw_reply: object) -> str | None:
+        if not isinstance(raw_reply, str):
+            return None
         reply = _REPLY_WHITESPACE.sub(" ", raw_reply.strip().strip(" '\""))
         if not 2 <= len(reply) <= 360:
             return None
         if len(_HANGUL.findall(reply)) < 2:
             return None
         if any(token in reply for token in ("```", "#", "*", "<", ">")):
-            return None
-        if reply.endswith(_INCOMPLETE_REPLY_ENDINGS):
             return None
         return reply
 
