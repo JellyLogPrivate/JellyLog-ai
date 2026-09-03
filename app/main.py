@@ -23,7 +23,6 @@ logging.basicConfig(level=logging.INFO)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Local Ollama client is temporarily disabled. Gemini Developer API is used instead.
     client = GeminiAsyncClient(api_key=settings.GEMINI_API_KEY)
     llm_semaphore = asyncio.Semaphore(settings.MAX_CONCURRENT_LLM_CALLS)
 

@@ -175,7 +175,6 @@ class ReportService:
         self._semaphore = llm_semaphore
 
     async def generate(self, req: ReportGenerateRequest) -> ReportData:
-        # Safety routing must happen before any aggregation of client-provided metrics.
         if self._requires_immediate_support(req) or self._contains_urgent_signal(req.entries):
             logger.warning("Report request received a safety signal; skipped LLM generation.")
             voice_observation = self._empty_voice_observation()
