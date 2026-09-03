@@ -93,7 +93,24 @@ _DIRECT_HARM_REPLY_PATTERNS = (
 )
 _REPLY_WHITESPACE = re.compile(r"\s+")
 _HANGUL = re.compile(r"[가-힣]")
-_KOREAN_REPLY_ENDING = re.compile(r"(?:[.!?…。]|요|다|네|지|까|어|아|나|군|죠|래|줘|워|음|함|임)$")
+_INCOMPLETE_REPLY_ENDINGS = (
+    "부터",
+    "에게",
+    "에서",
+    "으로",
+    "하고",
+    "하며",
+    "면서",
+    "이고",
+    "인데",
+    "지만",
+    "거나",
+    "라고",
+    "때문에",
+    "위해",
+    "처럼",
+    "대한",
+)
 
 
 @dataclass(frozen=True)
@@ -199,7 +216,7 @@ class ConversationService:
             return None
         if any(token in reply for token in ("```", "#", "*", "<", ">")):
             return None
-        if not _KOREAN_REPLY_ENDING.search(reply):
+        if reply.endswith(_INCOMPLETE_REPLY_ENDINGS):
             return None
         return reply
 

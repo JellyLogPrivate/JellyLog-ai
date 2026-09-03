@@ -146,6 +146,11 @@ class ConversationServiceTests(unittest.TestCase):
         self.assertEqual(result.generation_mode, "llm")
         self.assertEqual(len(client.calls), 2)
 
+    def test_short_complete_korean_reply_is_not_mistaken_for_an_incomplete_phrase(self) -> None:
+        self.assertEqual(ConversationService._clean_reply("잘 버텨"), "잘 버텨")
+        self.assertEqual(ConversationService._clean_reply("조금 더 말해"), "조금 더 말해")
+        self.assertIsNone(ConversationService._clean_reply("집에 오자마자 밥부터"))
+
 
 class ConversationEndpointTests(unittest.TestCase):
     @staticmethod
