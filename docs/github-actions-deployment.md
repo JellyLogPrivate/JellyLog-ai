@@ -4,6 +4,8 @@
 
 ## 1. EC2에서 GitHub 읽기 전용 Deploy Key 설정
 
+조직 저장소는 Deploy key 생성을 조직 정책에서 막을 수 있음. `JellyLogPrivate` 조직의 소유자가 GitHub `Organizations → JellyLogPrivate → Settings → Member privileges → Deploy keys`에서 `Enabled`로 바꿔야 함. 저장소 Admin 권한만으로는 이 메뉴가 보이지 않을 수 있음.
+
 AI 서버 EC2에서 아래 명령을 실행함.
 
 ```bash
