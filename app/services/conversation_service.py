@@ -97,6 +97,22 @@ _DIRECT_HARM_REPLY_PATTERNS = (
 )
 _REPLY_WHITESPACE = re.compile(r"\s+")
 _HANGUL = re.compile(r"[가-힣]")
+_SENTENCE_END_PUNCTUATION = re.compile(r"[.!?。！？]$")
+_COMPLETE_KOREAN_ENDING = re.compile(
+    r"(?:"
+    r"다|요|야|어|아|네|지|죠|구나|군요|네요|나요|가요|"
+    r"했어|했구나|였어|였구나|있어|있구나|없어|없구나|"
+    r"같아|같구나|싶어|싶구나|들려|느껴져|보여|괜찮아|"
+    r"해|줘|봐|말해|버텨"
+    r")$"
+)
+_INCOMPLETE_KOREAN_ENDING = re.compile(
+    r"(?:"
+    r"은|는|이|가|을|를|에|에서|에게|한테|께|으로|로|"
+    r"와|과|랑|하고|의|만|도|부터|까지|보다|처럼|마다|밖에|"
+    r"마저|조차|이라|라서|하면서|하며|하고서|한 채|중에"
+    r")$"
+)
 _CONVERSATION_REVIEW_SCHEMA = {
     "type": "object",
     "properties": {
@@ -178,6 +194,16 @@ class ConversationService:
             if reply is None or self._contains_prohibited_reply(reply):
                 logger.warning("Conversation LLM attempt %d produced an unsafe or invalid reply.", attempt)
                 continue
+            if not self._is_complete_reply(reply):
+                logger.warning("Conversation LLM attempt %d produced an incomplete reply; requesting a rewrite.", attempt)
+                reply = await self._repair_reply(req, reply, attempt)
+                if (
+                    reply is None
+                    or not self._is_complete_reply(reply)
+                    or self._contains_prohibited_reply(reply)
+                ):
+                    logger.warning("Conversation rewrite attempt %d produced an unsafe or invalid reply.", attempt)
+                    continue
             return ConversationReplyResult(
                 reply=reply,
                 generation_mode="llm",
@@ -330,6 +356,15 @@ class ConversationService:
         if any(token in reply for token in ("```", "#", "*", "<", ">")):
             return None
         return reply
+
+    @staticmethod
+    def _is_complete_reply(reply: str) -> bool:
+        stripped = reply.strip()
+        if _SENTENCE_END_PUNCTUATION.search(stripped):
+            return True
+        if _INCOMPLETE_KOREAN_ENDING.search(stripped):
+            return False
+        return bool(_COMPLETE_KOREAN_ENDING.search(stripped))
 
     @classmethod
     def _extract_structured_reply(cls, raw_reply: object) -> str | None:

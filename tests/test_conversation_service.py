@@ -203,10 +203,46 @@ class ConversationServiceTests(unittest.TestCase):
         self.assertEqual(result.generation_mode, "llm")
         self.assertEqual(client.calls[0]["options"]["temperature"], 0.7)
 
+    def test_incomplete_structured_reply_is_rewritten_before_returning(self) -> None:
+        class RepairClient:
+            def __init__(self) -> None:
+                self.calls: list[dict] = []
+
+            async def chat(self, **kwargs):
+                self.calls.append(kwargs)
+                if kwargs.get("format") is not None:
+                    return {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "intent": "continuation",
+                                    "evidence": ["사용자가 밥먹었다고 말함"],
+                                    "missing_context": [],
+                                    "inference_risk": "low",
+                                    "reply": "집에 오자마자 밥부터",
+                                },
+                                ensure_ascii=False,
+                            )
+                        }
+                    }
+                return {"message": {"content": "집에 오자마자 밥부터 챙겼구나."}}
+
+        client = RepairClient()
+        service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
+
+        result = asyncio.run(service.generate_reply(self._request(user_message="밥먹었어")))
+
+        self.assertEqual(result.reply, "집에 오자마자 밥부터 챙겼구나.")
+        self.assertEqual(result.generation_mode, "llm")
+        self.assertEqual(len(client.calls), 2)
+
     def test_short_complete_korean_reply_is_not_mistaken_for_an_incomplete_phrase(self) -> None:
         self.assertEqual(ConversationService._clean_reply("잘 버텨"), "잘 버텨")
         self.assertEqual(ConversationService._clean_reply("조금 더 말해"), "조금 더 말해")
         self.assertEqual(ConversationService._clean_reply("집에 오자마자 밥부터"), "집에 오자마자 밥부터")
+        self.assertTrue(ConversationService._is_complete_reply("잘 버텨"))
+        self.assertTrue(ConversationService._is_complete_reply("조금 더 말해"))
+        self.assertFalse(ConversationService._is_complete_reply("집에 오자마자 밥부터"))
 
 
 class ConversationEndpointTests(unittest.TestCase):
