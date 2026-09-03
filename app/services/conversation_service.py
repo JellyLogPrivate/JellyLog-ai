@@ -12,7 +12,6 @@ from app.core.config import settings
 from app.core.prompts import (
     SYSTEM_CONVERSATION_PROMPT,
     SYSTEM_CONVERSATION_REPAIR_PROMPT,
-    SYSTEM_CONVERSATION_REVIEW_PROMPT,
 )
 from app.schemas.conversation_schema import (
     ConversationReplyRequest,
@@ -113,14 +112,6 @@ _INCOMPLETE_KOREAN_ENDING = re.compile(
     r"마저|조차|이라|라서|하면서|하며|하고서|한 채|중에"
     r")$"
 )
-_CONVERSATION_REVIEW_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "is_complete": {"type": "boolean"},
-        "reply": {"type": "string"},
-    },
-    "required": ["is_complete", "reply"],
-}
 _CONVERSATION_GENERATION_SCHEMA = {
     "type": "object",
     "properties": {
@@ -254,7 +245,7 @@ class ConversationService:
                         {"role": "user", "content": user_prompt},
                     ],
                     options=options or {
-                        "temperature": 0.45,
+                        "temperature": 0.7,
                         "top_p": 0.9,
                         "max_output_tokens": 512,
                     },
@@ -271,53 +262,6 @@ class ConversationService:
             if acquired:
                 self._semaphore.release()
         return None
-
-    async def _review_reply(
-        self,
-        req: ConversationReplyRequest,
-        candidate_reply: str,
-        attempt: int,
-    ) -> str | None:
-        review_prompt = json.dumps(
-            {
-                "user_message": req.user_message,
-                "candidate_reply": candidate_reply,
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        raw_review = await self._call_llm(
-            review_prompt,
-            attempt,
-            system_prompt=SYSTEM_CONVERSATION_REVIEW_PROMPT,
-            options={
-                "temperature": 0.1,
-                "top_p": 0.5,
-                "max_output_tokens": 256,
-            },
-            format=_CONVERSATION_REVIEW_SCHEMA,
-            operation="Conversation reply review",
-        )
-        if raw_review is None:
-            logger.warning("Conversation reply review did not return a response; requesting a rewrite.")
-            return await self._repair_reply(req, candidate_reply, attempt)
-
-        try:
-            review = json.loads(raw_review)
-        except json.JSONDecodeError:
-            logger.warning("Conversation reply review returned invalid JSON; requesting a rewrite.")
-            return await self._repair_reply(req, candidate_reply, attempt)
-        if not isinstance(review, dict) or not isinstance(review.get("is_complete"), bool):
-            logger.warning("Conversation reply review returned an invalid schema; requesting a rewrite.")
-            return await self._repair_reply(req, candidate_reply, attempt)
-        reviewed_reply = self._clean_reply(review.get("reply"))
-        if reviewed_reply is None:
-            logger.warning("Conversation reply review returned an unusable reply; requesting a rewrite.")
-            return await self._repair_reply(req, candidate_reply, attempt)
-        if not review["is_complete"] and reviewed_reply == candidate_reply:
-            logger.warning("Conversation reply review requested a rewrite without changing the reply.")
-            return await self._repair_reply(req, candidate_reply, attempt)
-        return reviewed_reply
 
     async def _repair_reply(
         self,
@@ -338,6 +282,11 @@ class ConversationService:
             repair_prompt,
             attempt,
             system_prompt=SYSTEM_CONVERSATION_REPAIR_PROMPT,
+            options={
+                "temperature": 0.7,
+                "top_p": 0.9,
+                "max_output_tokens": 256,
+            },
             operation="Conversation reply rewrite",
         )
         if raw_repair is None:
@@ -360,11 +309,12 @@ class ConversationService:
     @staticmethod
     def _is_complete_reply(reply: str) -> bool:
         stripped = reply.strip()
+        without_punctuation = _SENTENCE_END_PUNCTUATION.sub("", stripped).strip()
+        if _INCOMPLETE_KOREAN_ENDING.search(without_punctuation):
+            return False
         if _SENTENCE_END_PUNCTUATION.search(stripped):
             return True
-        if _INCOMPLETE_KOREAN_ENDING.search(stripped):
-            return False
-        return bool(_COMPLETE_KOREAN_ENDING.search(stripped))
+        return bool(_COMPLETE_KOREAN_ENDING.search(without_punctuation))
 
     @classmethod
     def _extract_structured_reply(cls, raw_reply: object) -> str | None:
@@ -373,7 +323,7 @@ class ConversationService:
         try:
             payload = json.loads(raw_reply)
         except json.JSONDecodeError:
-            return cls._clean_reply(raw_reply)
+            return None
         if not isinstance(payload, dict):
             return None
 
