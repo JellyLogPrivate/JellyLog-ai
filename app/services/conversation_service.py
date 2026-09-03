@@ -104,6 +104,32 @@ _CONVERSATION_REVIEW_SCHEMA = {
     },
     "required": ["is_complete", "reply"],
 }
+_CONVERSATION_GENERATION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "intent": {
+            "type": "string",
+            "enum": ["user_answer", "assistant_call", "clarification", "continuation", "other"],
+        },
+        "evidence": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+            "maxItems": 3,
+        },
+        "missing_context": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 3,
+        },
+        "inference_risk": {
+            "type": "string",
+            "enum": ["low", "medium", "high"],
+        },
+        "reply": {"type": "string"},
+    },
+    "required": ["intent", "evidence", "missing_context", "inference_risk", "reply"],
+}
 
 
 @dataclass(frozen=True)
@@ -135,19 +161,24 @@ class ConversationService:
             return self._fallback_result()
 
         for attempt in range(1, settings.MAX_GENERATION_RETRIES + 1):
-            raw_reply = await self._call_llm(user_prompt, attempt)
+            raw_reply = await self._call_llm(
+                user_prompt,
+                attempt,
+                options={
+                    "temperature": 0.7,
+                    "top_p": 0.9,
+                    "max_output_tokens": 512,
+                },
+                format=_CONVERSATION_GENERATION_SCHEMA,
+            )
             if raw_reply is None:
                 continue
-            reply = self._clean_reply(raw_reply)
+            reply = self._extract_structured_reply(raw_reply)
             if reply is None or self._contains_prohibited_reply(reply):
                 logger.warning("Conversation LLM attempt %d produced an unsafe or invalid reply.", attempt)
                 continue
-            reviewed_reply = await self._review_reply(req, reply, attempt)
-            if reviewed_reply is None or self._contains_prohibited_reply(reviewed_reply):
-                logger.warning("Conversation LLM attempt %d failed reply quality review.", attempt)
-                continue
             return ConversationReplyResult(
-                reply=reviewed_reply,
+                reply=reply,
                 generation_mode="llm",
                 conversation_status="ongoing",
             )
@@ -269,6 +300,35 @@ class ConversationService:
             return None
         return reply
 
+    @classmethod
+    def _extract_structured_reply(cls, raw_reply: object) -> str | None:
+        if not isinstance(raw_reply, str):
+            return None
+        try:
+            payload = json.loads(raw_reply)
+        except json.JSONDecodeError:
+            return cls._clean_reply(raw_reply)
+        if not isinstance(payload, dict):
+            return None
+
+        intent = payload.get("intent")
+        inference_risk = payload.get("inference_risk")
+        evidence = payload.get("evidence")
+        missing_context = payload.get("missing_context")
+        if intent not in {"user_answer", "assistant_call", "clarification", "continuation", "other"}:
+            return None
+        if inference_risk not in {"low", "medium", "high"}:
+            return None
+        if not isinstance(evidence, list) or not 1 <= len(evidence) <= 3:
+            return None
+        if not all(isinstance(item, str) and item.strip() for item in evidence):
+            return None
+        if not isinstance(missing_context, list) or len(missing_context) > 3:
+            return None
+        if not all(isinstance(item, str) and item.strip() for item in missing_context):
+            return None
+        return cls._clean_reply(payload.get("reply"))
+
     @staticmethod
     def _contains_prohibited_reply(reply: str) -> bool:
         normalized = compact_text(reply)
@@ -282,7 +342,7 @@ class ConversationService:
     @staticmethod
     def _fallback_result() -> ConversationReplyResult:
         return ConversationReplyResult(
-            reply="말해줘서 고마워. 지금 마음에 남아 있는 부분을 조금 더 이야기해도 괜찮아.",
+            reply="응, 듣고 있어. 편하게 이어서 말해줘.",
             generation_mode="fallback",
             conversation_status="ongoing",
         )
