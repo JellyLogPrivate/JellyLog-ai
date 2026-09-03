@@ -11,6 +11,7 @@ from app.clients.gemini_client import LlmClient
 from app.core.config import settings
 from app.core.prompts import (
     SYSTEM_CONVERSATION_PROMPT,
+    SYSTEM_CONVERSATION_REPAIR_PROMPT,
     SYSTEM_CONVERSATION_REVIEW_PROMPT,
 )
 from app.schemas.conversation_schema import (
@@ -272,20 +273,50 @@ class ConversationService:
             operation="Conversation reply review",
         )
         if raw_review is None:
-            return None
+            logger.warning("Conversation reply review did not return a response; requesting a rewrite.")
+            return await self._repair_reply(req, candidate_reply, attempt)
 
         try:
             review = json.loads(raw_review)
         except json.JSONDecodeError:
-            return None
+            logger.warning("Conversation reply review returned invalid JSON; requesting a rewrite.")
+            return await self._repair_reply(req, candidate_reply, attempt)
         if not isinstance(review, dict) or not isinstance(review.get("is_complete"), bool):
-            return None
+            logger.warning("Conversation reply review returned an invalid schema; requesting a rewrite.")
+            return await self._repair_reply(req, candidate_reply, attempt)
         reviewed_reply = self._clean_reply(review.get("reply"))
         if reviewed_reply is None:
-            return None
+            logger.warning("Conversation reply review returned an unusable reply; requesting a rewrite.")
+            return await self._repair_reply(req, candidate_reply, attempt)
         if not review["is_complete"] and reviewed_reply == candidate_reply:
-            return None
+            logger.warning("Conversation reply review requested a rewrite without changing the reply.")
+            return await self._repair_reply(req, candidate_reply, attempt)
         return reviewed_reply
+
+    async def _repair_reply(
+        self,
+        req: ConversationReplyRequest,
+        candidate_reply: str,
+        attempt: int,
+    ) -> str | None:
+        repair_prompt = json.dumps(
+            {
+                "daily_question": req.daily_question,
+                "user_message": req.user_message,
+                "candidate_reply": candidate_reply,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        raw_repair = await self._call_llm(
+            repair_prompt,
+            attempt,
+            system_prompt=SYSTEM_CONVERSATION_REPAIR_PROMPT,
+            operation="Conversation reply rewrite",
+        )
+        if raw_repair is None:
+            return None
+        return self._clean_reply(raw_repair)
 
     @staticmethod
     def _clean_reply(raw_reply: object) -> str | None:
