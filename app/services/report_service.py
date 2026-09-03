@@ -184,7 +184,7 @@ class ReportService:
         voice_observation = self._build_voice_observation(req)
         coverage = self._build_coverage(req, voice_observation)
 
-        if coverage.text_entry_count < 3:
+        if coverage.text_entry_count < 2:
             return self._fallback_response(
                 req,
                 coverage,

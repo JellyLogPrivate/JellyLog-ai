@@ -254,6 +254,52 @@ class ReportServiceTests(unittest.TestCase):
         self.assertEqual(client.calls, [])
         self.assertIn("정보가 적어요", result.coverage.limitations[0])
 
+    def test_generates_llm_report_with_two_text_entries(self) -> None:
+        llm_output = json.dumps(
+            {
+                "title": "두 개의 기록을 돌아본 8월",
+                "opening": "이번 기간에 남긴 두 기록을 바탕으로 조심스럽게 정리했어요.",
+                "observations": [
+                    {
+                        "category": "기록 흐름",
+                        "text": "피곤함과 잠깐의 휴식이 각각의 기록에 남아 있었어요.",
+                        "evidence_entry_ids": ["entry-1", "entry-2"],
+                        "confidence": "limited",
+                    }
+                ],
+                "recurring_themes": [],
+                "restorative_moments": [
+                    {"text": "점심을 먹으며 잠깐 쉰 시간", "evidence_entry_ids": ["entry-2"]}
+                ],
+                "reflection_question": "이번 기간에 조금이라도 숨이 놓였던 순간은 언제였어?",
+            },
+            ensure_ascii=False,
+        )
+        client = FakeOllamaClient(llm_output)
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = self._request(
+            [
+                {
+                    "id": "entry-1",
+                    "date": "2026-08-03",
+                    "text": "오늘은 일이 많아서 피곤했어요.",
+                },
+                {
+                    "id": "entry-2",
+                    "date": "2026-08-10",
+                    "text": "점심을 먹으며 잠깐 쉬었어요.",
+                },
+            ]
+        )
+
+        result = asyncio.run(service.generate(request))
+
+        self.assertEqual(result.status, "complete")
+        self.assertEqual(result.generation_mode, "llm")
+        self.assertEqual(len(client.calls), 1)
+        self.assertIn("정보가 적어요", result.coverage.limitations[0])
+        self.assertEqual(result.report.observations[0].confidence, "limited")
+
     def test_care_self_check_changes_fallback_opening_and_reflection_only(self) -> None:
         client = FakeOllamaClient("this should not be used")
         service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
