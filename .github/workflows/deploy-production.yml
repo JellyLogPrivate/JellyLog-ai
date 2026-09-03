@@ -47,5 +47,11 @@ jobs:
           venv/bin/pip install --disable-pip-version-check -r requirements.txt
           sudo systemctl restart jellylog-ai
           sudo systemctl is-active --quiet jellylog-ai
-          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8000/ > /dev/null
+          for attempt in $(seq 1 15); do
+            if curl --fail --silent http://127.0.0.1:8000/ > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
           REMOTE
