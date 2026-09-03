@@ -1,0 +1,51 @@
+name: Deploy AI Server
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jellylog-ai-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Configure SSH
+        env:
+          AWS_HOST: ${{ secrets.AWS_HOST }}
+          AWS_KNOWN_HOSTS: ${{ secrets.AWS_KNOWN_HOSTS }}
+          AWS_SSH_PRIVATE_KEY: ${{ secrets.AWS_SSH_PRIVATE_KEY }}
+        run: |
+          test -n "$AWS_HOST"
+          test -n "$AWS_KNOWN_HOSTS"
+          test -n "$AWS_SSH_PRIVATE_KEY"
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$AWS_SSH_PRIVATE_KEY" > "$HOME/.ssh/id_ed25519"
+          chmod 600 "$HOME/.ssh/id_ed25519"
+          printf '%s\n' "$AWS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+
+      - name: Pull, install, restart, and verify
+        env:
+          AWS_HOST: ${{ secrets.AWS_HOST }}
+          AWS_USER: ${{ secrets.AWS_USER }}
+        run: |
+          test -n "$AWS_HOST"
+          test -n "$AWS_USER"
+          ssh -i "$HOME/.ssh/id_ed25519" -o BatchMode=yes -o StrictHostKeyChecking=yes "$AWS_USER@$AWS_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /opt/jellylog-ai-server
+          GIT_SSH_COMMAND='ssh -i /home/ubuntu/.ssh/jellylog-ai-git -o IdentitiesOnly=yes' git pull --ff-only origin main
+          venv/bin/pip install --disable-pip-version-check -r requirements.txt
+          sudo systemctl restart jellylog-ai
+          sudo systemctl is-active --quiet jellylog-ai
+          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8000/ > /dev/null
+          REMOTE
