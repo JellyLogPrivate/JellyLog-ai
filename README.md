@@ -93,10 +93,12 @@ Swagger 문서는 `http://localhost:8000/docs`에서 확인 가능.
 ## 운영 시 확인할 점
 
 - AI 서버는 일반 서버가 전달한 요청 데이터만 사용하며 DB에 직접 연결하지 않음.
+- staging·production 환경은 시작할 때 `FFMPEG_BINARY` 실행 파일을 확인함. 설치 또는 경로 설정이 잘못되면 정상으로 보이는 상태로 실행하지 않고 서비스를 실패 처리함.
 - 리버스 프록시에서도 요청 본문 크기 제한, HTTPS, 일반 서버 IP 제한 또는 서비스 메시 인증, 레이트 제한 설정 필요함.
 - 기본 본문 제한은 질문 16KB, 이어서 대화 48KB, 리포트 256KB, 음성 파일 10MB와 multipart 여유 256KB임.
 - `GEMINI_MODEL`, `GEMINI_TIMEOUT_SECONDS`, `GEMINI_REPORT_TIMEOUT_SECONDS`, `LLM_QUEUE_TIMEOUT_SECONDS`, `MAX_CONCURRENT_LLM_CALLS`, `API_BODY_TIMEOUT_SECONDS`, `AUDIO_QUEUE_TIMEOUT_SECONDS`, `AUDIO_UPLOAD_TIMEOUT_SECONDS`로 Gemini 모델·요청 본문·음성 작업·업로드 대기 시간을 조절 가능함.
 - `MAX_CONCURRENT_VOICE_REQUESTS`는 multipart 파싱 전부터 동시에 받을 음성 요청 수를 제한함. `MAX_CONCURRENT_AUDIO_ANALYSES`는 실제 분석 작업 수를 제한함.
+- 일반 서버가 `X-Request-ID` 헤더를 보내면 AI 서버가 같은 값을 응답에도 반환함. 없거나 형식이 올바르지 않으면 서버가 새 식별자를 생성하므로 4xx·5xx 응답을 일반 서버 로그와 대조할 수 있음.
 
 ## 5. 테스트 실행
 

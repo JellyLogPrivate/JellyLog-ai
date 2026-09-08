@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -105,6 +106,12 @@ _CONVERSATION_REVIEW_SCHEMA = {
     },
     "required": ["is_complete", "reply"],
 }
+_FALLBACK_REPLIES = (
+    "말해줘서 고마워. 지금 마음에 남아 있는 부분을 조금 더 이야기해도 괜찮아.",
+    "그 이야기를 여기 남겨줘서 고마워. 지금 가장 또렷하게 남아 있는 장면을 조금 더 들려줘도 괜찮아.",
+    "오늘의 마음을 함께 남겨줘서 고마워. 그 순간에 마음속에서 가장 크게 남은 건 무엇이었어?",
+    "지금 이렇게 말해준 것만으로도 충분해. 더 말하고 싶은 부분이 있다면 천천히 이어가도 괜찮아.",
+)
 
 
 @dataclass(frozen=True)
@@ -133,7 +140,7 @@ class ConversationService:
         user_prompt = self._build_user_prompt(req)
         if len(user_prompt) > settings.MAX_CONVERSATION_CONTEXT_CHARS:
             logger.warning("Conversation request exceeded the LLM context budget; using fallback.")
-            return self._fallback_result()
+            return self._fallback_result(req)
 
         for attempt in range(1, settings.MAX_GENERATION_RETRIES + 1):
             raw_reply = await self._call_llm(user_prompt, attempt)
@@ -153,7 +160,7 @@ class ConversationService:
                 conversation_status="ongoing",
             )
 
-        return self._fallback_result()
+        return self._fallback_result(req)
 
     @staticmethod
     def _build_user_prompt(req: ConversationReplyRequest) -> str:
@@ -311,9 +318,21 @@ class ConversationService:
         )
 
     @staticmethod
-    def _fallback_result() -> ConversationReplyResult:
+    def _fallback_result(req: ConversationReplyRequest) -> ConversationReplyResult:
+        seed = "\x1f".join(
+            [req.conversation_id or "", req.user_message, str(len(req.messages))]
+        ).encode("utf-8")
+        previous_replies = {
+            message.content for message in req.messages if message.role == "assistant"
+        }
+        candidates = tuple(
+            reply for reply in _FALLBACK_REPLIES if reply not in previous_replies
+        )
+        if not candidates:
+            candidates = _FALLBACK_REPLIES
+        index = int.from_bytes(hashlib.sha256(seed).digest()[:4], "big") % len(candidates)
         return ConversationReplyResult(
-            reply="말해줘서 고마워. 지금 마음에 남아 있는 부분을 조금 더 이야기해도 괜찮아.",
+            reply=candidates[index],
             generation_mode="fallback",
             conversation_status="ongoing",
         )

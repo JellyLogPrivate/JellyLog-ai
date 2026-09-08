@@ -8,11 +8,13 @@ from app.api.v1.api import api_router
 from app.clients.gemini_client import GeminiAsyncClient
 from app.core.config import settings
 from app.core.internal_auth import InternalApiKeyMiddleware
+from app.core.request_id import RequestIdMiddleware
 from app.core.request_path import NormalizeRootPathMiddleware
 from app.core.request_limits import (
     RequestBodyLimitMiddleware,
     RequestConcurrencyLimitMiddleware,
 )
+from app.core.runtime import validate_runtime_dependencies
 from app.services.conversation_service import ConversationService
 from app.services.question_service import QuestionService
 from app.services.report_service import ReportService
@@ -23,6 +25,7 @@ logging.basicConfig(level=logging.INFO)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_runtime_dependencies()
     client = GeminiAsyncClient(api_key=settings.GEMINI_API_KEY)
     llm_semaphore = asyncio.Semaphore(settings.MAX_CONCURRENT_LLM_CALLS)
 
@@ -69,6 +72,7 @@ app.add_middleware(
 )
 app.add_middleware(InternalApiKeyMiddleware)
 app.add_middleware(NormalizeRootPathMiddleware)
+app.add_middleware(RequestIdMiddleware)
 
 app.include_router(api_router, prefix="/api/v1")
 

@@ -309,8 +309,12 @@ class ReportService:
         raw_content: str,
         expected_ids: set[str],
     ) -> EmotionAnalysisData | None:
+        json_content = ReportService._extract_json_object(raw_content)
+        if json_content is None:
+            logger.warning("Emotion analysis LLM returned a non-JSON response.")
+            return None
         try:
-            result = EmotionAnalysisData.model_validate_json(raw_content)
+            result = EmotionAnalysisData.model_validate_json(json_content)
         except ValidationError as exc:
             logger.warning(
                 "Emotion analysis LLM returned JSON that does not match the schema: %s",

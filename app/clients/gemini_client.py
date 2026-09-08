@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any, Protocol
 
 from google import genai
@@ -78,6 +79,30 @@ class GeminiAsyncClient:
         self._async_client = self._client.aio
         return self._async_client
 
+    @staticmethod
+    def _response_content(response: Any) -> str:
+        try:
+            text = getattr(response, "text", None)
+        except (AttributeError, TypeError, ValueError):
+            text = None
+        if isinstance(text, str) and text.strip():
+            return text.strip()
+
+        try:
+            parsed = getattr(response, "parsed", None)
+        except (AttributeError, TypeError, ValueError):
+            parsed = None
+        if parsed is not None:
+            model_dump = getattr(parsed, "model_dump", None)
+            if callable(model_dump):
+                parsed = model_dump()
+            if isinstance(parsed, (dict, list)):
+                return json.dumps(parsed, ensure_ascii=False, default=str)
+            if isinstance(parsed, str) and parsed.strip():
+                return parsed.strip()
+
+        raise RuntimeError("Gemini가 비어 있거나 차단된 응답을 반환했습니다.")
+
     async def chat(
         self,
         *,
@@ -115,6 +140,7 @@ class GeminiAsyncClient:
             "max_output_tokens": options.get("max_output_tokens"),
             "stop_sequences": options.get("stop_sequences"),
             "seed": options.get("seed"),
+            "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
         }
         if format is not None:
             config["response_mime_type"] = "application/json"
@@ -127,10 +153,7 @@ class GeminiAsyncClient:
                 **{key: value for key, value in config.items() if value is not None}
             ),
         )
-        content = (getattr(response, "text", None) or "").strip()
-        if not content:
-            raise RuntimeError("Gemini가 비어 있거나 차단된 응답을 반환했습니다.")
-        return {"message": {"content": content}}
+        return {"message": {"content": self._response_content(response)}}
 
     async def aclose(self) -> None:
         if self._async_client is not None:

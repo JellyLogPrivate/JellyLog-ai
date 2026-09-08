@@ -109,6 +109,35 @@ class ReportServiceTests(unittest.TestCase):
         self.assertIn("칭찬해주고 싶다", context)
         self.assertNotIn("question", context)
 
+    def test_accepts_fenced_emotion_analysis_json(self) -> None:
+        llm_output = """```json
+        {
+          "entries": [
+            {
+              "id": "entry-1",
+              "fatigue": 0.2,
+              "stress": 0.1,
+              "anxiety": 0,
+              "low_mood": 0,
+              "positive_affect": 0.5,
+              "self_compassion": 0.4,
+              "confidence": 0.8,
+              "keywords": ["휴식"]
+            }
+          ]
+        }
+        ```"""
+        client = FakeOllamaClient(llm_output)
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = EmotionAnalysisRequest.model_validate(
+            {"entries": [{"id": "entry-1", "text": "잠깐 쉬면서 마음이 편해졌어요."}]}
+        )
+
+        result = asyncio.run(service.analyze_emotions(request))
+
+        self.assertEqual(result.entries[0].id, "entry-1")
+        self.assertEqual(result.entries[0].keywords, ["휴식"])
+
     def test_rejects_emotion_analysis_when_the_llm_omits_an_entry(self) -> None:
         client = FakeOllamaClient(
             json.dumps(

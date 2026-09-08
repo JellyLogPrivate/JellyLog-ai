@@ -205,6 +205,32 @@ class ConversationServiceTests(unittest.TestCase):
         self.assertEqual(ConversationService._clean_reply("조금 더 말해"), "조금 더 말해")
         self.assertEqual(ConversationService._clean_reply("집에 오자마자 밥부터"), "집에 오자마자 밥부터")
 
+    def test_fallback_reply_is_deterministic_for_the_same_turn(self) -> None:
+        request = self._request(user_message="오늘은 조금 지쳤어.")
+
+        first = ConversationService._fallback_result(request)
+        second = ConversationService._fallback_result(request)
+
+        self.assertEqual(first, second)
+        self.assertEqual(first.generation_mode, "fallback")
+        self.assertTrue(first.can_continue)
+
+    def test_fallback_reply_does_not_repeat_the_previous_assistant_reply(self) -> None:
+        previous_reply = (
+            "말해줘서 고마워. 지금 마음에 남아 있는 부분을 조금 더 이야기해도 괜찮아."
+        )
+        request = self._request(
+            messages=[
+                {"role": "user", "content": "오늘은 집에 와서 쉬었어."},
+                {"role": "assistant", "content": previous_reply},
+            ],
+            user_message="그래도 마음이 조금 무거워.",
+        )
+
+        result = ConversationService._fallback_result(request)
+
+        self.assertNotEqual(result.reply, previous_reply)
+
 
 class ConversationEndpointTests(unittest.TestCase):
     @staticmethod
