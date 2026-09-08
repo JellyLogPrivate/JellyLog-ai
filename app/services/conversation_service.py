@@ -13,7 +13,6 @@ from app.core.config import settings
 from app.core.prompts import (
     SYSTEM_CONVERSATION_PROMPT,
     SYSTEM_CONVERSATION_REPAIR_PROMPT,
-    SYSTEM_CONVERSATION_REVIEW_PROMPT,
 )
 from app.schemas.conversation_schema import (
     ConversationReplyRequest,
@@ -98,13 +97,47 @@ _DIRECT_HARM_REPLY_PATTERNS = (
 )
 _REPLY_WHITESPACE = re.compile(r"\s+")
 _HANGUL = re.compile(r"[가-힣]")
-_CONVERSATION_REVIEW_SCHEMA = {
+_SENTENCE_END_PUNCTUATION = re.compile(r"[.!?。！？]$")
+_COMPLETE_KOREAN_ENDING = re.compile(
+    r"(?:"
+    r"다|요|야|어|아|네|지|죠|구나|군요|네요|나요|가요|"
+    r"했어|했구나|였어|였구나|있어|있구나|없어|없구나|"
+    r"같아|같구나|싶어|싶구나|들려|느껴져|보여|괜찮아|"
+    r"해|줘|봐|말해|버텨"
+    r")$"
+)
+_INCOMPLETE_KOREAN_ENDING = re.compile(
+    r"(?:"
+    r"은|는|이|가|을|를|에|에서|에게|한테|께|으로|로|"
+    r"와|과|랑|하고|의|만|도|부터|까지|보다|처럼|마다|밖에|"
+    r"마저|조차|이라|라서|하면서|하며|하고서|한 채|중에"
+    r")$"
+)
+_CONVERSATION_GENERATION_SCHEMA = {
     "type": "object",
     "properties": {
-        "is_complete": {"type": "boolean"},
+        "intent": {
+            "type": "string",
+            "enum": ["user_answer", "assistant_call", "clarification", "continuation", "other"],
+        },
+        "evidence": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+            "maxItems": 3,
+        },
+        "missing_context": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 3,
+        },
+        "inference_risk": {
+            "type": "string",
+            "enum": ["low", "medium", "high"],
+        },
         "reply": {"type": "string"},
     },
-    "required": ["is_complete", "reply"],
+    "required": ["intent", "evidence", "missing_context", "inference_risk", "reply"],
 }
 _FALLBACK_REPLIES = (
     "말해줘서 고마워. 지금 마음에 남아 있는 부분을 조금 더 이야기해도 괜찮아.",
@@ -143,19 +176,34 @@ class ConversationService:
             return self._fallback_result(req)
 
         for attempt in range(1, settings.MAX_GENERATION_RETRIES + 1):
-            raw_reply = await self._call_llm(user_prompt, attempt)
+            raw_reply = await self._call_llm(
+                user_prompt,
+                attempt,
+                options={
+                    "temperature": 0.7,
+                    "top_p": 0.9,
+                    "max_output_tokens": 512,
+                },
+                format=_CONVERSATION_GENERATION_SCHEMA,
+            )
             if raw_reply is None:
                 continue
-            reply = self._clean_reply(raw_reply)
+            reply = self._extract_structured_reply(raw_reply)
             if reply is None or self._contains_prohibited_reply(reply):
                 logger.warning("Conversation LLM attempt %d produced an unsafe or invalid reply.", attempt)
                 continue
-            reviewed_reply = await self._review_reply(req, reply, attempt)
-            if reviewed_reply is None or self._contains_prohibited_reply(reviewed_reply):
-                logger.warning("Conversation LLM attempt %d failed reply quality review.", attempt)
-                continue
+            if not self._is_complete_reply(reply):
+                logger.warning("Conversation LLM attempt %d produced an incomplete reply; requesting a rewrite.", attempt)
+                reply = await self._repair_reply(req, reply, attempt)
+                if (
+                    reply is None
+                    or not self._is_complete_reply(reply)
+                    or self._contains_prohibited_reply(reply)
+                ):
+                    logger.warning("Conversation rewrite attempt %d produced an unsafe or invalid reply.", attempt)
+                    continue
             return ConversationReplyResult(
-                reply=reviewed_reply,
+                reply=reply,
                 generation_mode="llm",
                 conversation_status="ongoing",
             )
@@ -204,7 +252,7 @@ class ConversationService:
                         {"role": "user", "content": user_prompt},
                     ],
                     options=options or {
-                        "temperature": 0.45,
+                        "temperature": 0.7,
                         "top_p": 0.9,
                         "max_output_tokens": 512,
                     },
@@ -221,53 +269,6 @@ class ConversationService:
             if acquired:
                 self._semaphore.release()
         return None
-
-    async def _review_reply(
-        self,
-        req: ConversationReplyRequest,
-        candidate_reply: str,
-        attempt: int,
-    ) -> str | None:
-        review_prompt = json.dumps(
-            {
-                "user_message": req.user_message,
-                "candidate_reply": candidate_reply,
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        raw_review = await self._call_llm(
-            review_prompt,
-            attempt,
-            system_prompt=SYSTEM_CONVERSATION_REVIEW_PROMPT,
-            options={
-                "temperature": 0.1,
-                "top_p": 0.5,
-                "max_output_tokens": 256,
-            },
-            format=_CONVERSATION_REVIEW_SCHEMA,
-            operation="Conversation reply review",
-        )
-        if raw_review is None:
-            logger.warning("Conversation reply review did not return a response; requesting a rewrite.")
-            return await self._repair_reply(req, candidate_reply, attempt)
-
-        try:
-            review = json.loads(raw_review)
-        except json.JSONDecodeError:
-            logger.warning("Conversation reply review returned invalid JSON; requesting a rewrite.")
-            return await self._repair_reply(req, candidate_reply, attempt)
-        if not isinstance(review, dict) or not isinstance(review.get("is_complete"), bool):
-            logger.warning("Conversation reply review returned an invalid schema; requesting a rewrite.")
-            return await self._repair_reply(req, candidate_reply, attempt)
-        reviewed_reply = self._clean_reply(review.get("reply"))
-        if reviewed_reply is None:
-            logger.warning("Conversation reply review returned an unusable reply; requesting a rewrite.")
-            return await self._repair_reply(req, candidate_reply, attempt)
-        if not review["is_complete"] and reviewed_reply == candidate_reply:
-            logger.warning("Conversation reply review requested a rewrite without changing the reply.")
-            return await self._repair_reply(req, candidate_reply, attempt)
-        return reviewed_reply
 
     async def _repair_reply(
         self,
@@ -288,6 +289,11 @@ class ConversationService:
             repair_prompt,
             attempt,
             system_prompt=SYSTEM_CONVERSATION_REPAIR_PROMPT,
+            options={
+                "temperature": 0.7,
+                "top_p": 0.9,
+                "max_output_tokens": 256,
+            },
             operation="Conversation reply rewrite",
         )
         if raw_repair is None:
@@ -306,6 +312,45 @@ class ConversationService:
         if any(token in reply for token in ("```", "#", "*", "<", ">")):
             return None
         return reply
+
+    @staticmethod
+    def _is_complete_reply(reply: str) -> bool:
+        stripped = reply.strip()
+        without_punctuation = _SENTENCE_END_PUNCTUATION.sub("", stripped).strip()
+        if _INCOMPLETE_KOREAN_ENDING.search(without_punctuation):
+            return False
+        if _SENTENCE_END_PUNCTUATION.search(stripped):
+            return True
+        return bool(_COMPLETE_KOREAN_ENDING.search(without_punctuation))
+
+    @classmethod
+    def _extract_structured_reply(cls, raw_reply: object) -> str | None:
+        if not isinstance(raw_reply, str):
+            return None
+        try:
+            payload = json.loads(raw_reply)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+
+        intent = payload.get("intent")
+        inference_risk = payload.get("inference_risk")
+        evidence = payload.get("evidence")
+        missing_context = payload.get("missing_context")
+        if intent not in {"user_answer", "assistant_call", "clarification", "continuation", "other"}:
+            return None
+        if inference_risk not in {"low", "medium", "high"}:
+            return None
+        if not isinstance(evidence, list) or not 1 <= len(evidence) <= 3:
+            return None
+        if not all(isinstance(item, str) and item.strip() for item in evidence):
+            return None
+        if not isinstance(missing_context, list) or len(missing_context) > 3:
+            return None
+        if not all(isinstance(item, str) and item.strip() for item in missing_context):
+            return None
+        return cls._clean_reply(payload.get("reply"))
 
     @staticmethod
     def _contains_prohibited_reply(reply: str) -> bool:

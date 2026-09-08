@@ -187,6 +187,8 @@ Content-Type: application/json
 
 `status`는 `complete`, `insufficient_data`, `safety_support` 중 하나임. `generation_mode`는 `llm`, `fallback`, `safety` 중 하나임. `safety_support`는 안전 관련 표현 또는 `requires_immediate_support`를 감지한 경우이며 모델을 호출하지 않고 도움 안내를 우선 반환함.
 
+텍스트 기록이 2건 이상이면 AI 리포트 생성을 시도함. 텍스트 기록이 1건 이하이면 `status: "insufficient_data"`, `generation_mode: "fallback"`으로 간단한 리포트를 반환함. 텍스트 기록이 2건이어도 기간별 변화 추이는 제한적으로만 다룸.
+
 `recurring_themes` 항목은 서로 다른 2개 이상 기록 ID가 근거로 확인될 때만 반환함. `restorative_moments`는 단일 기록 근거도 가능함.
 
 `voice_analysis.quality == "good"`인 기록만 음성 집계 후보임. 음성 수치는 감정·건강 상태를 판단하는 근거가 아님.
