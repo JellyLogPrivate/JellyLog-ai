@@ -60,6 +60,39 @@ class GeminiAsyncClientTests(unittest.TestCase):
         self.assertEqual(call["config"].max_output_tokens, 64)
         self.assertEqual(call["config"].response_mime_type, "application/json")
         self.assertEqual(call["config"].response_json_schema["type"], "object")
+        self.assertTrue(call["config"].automatic_function_calling.disable)
+
+    def test_uses_parsed_structured_response_when_text_is_empty(self) -> None:
+        class ParsedModels:
+            async def generate_content(self, **_kwargs):
+                return SimpleNamespace(text="", parsed={"entries": [{"id": "entry-1"}]})
+
+        fake_client = FakeGeminiClient()
+        fake_client.aio.models = ParsedModels()
+        client = GeminiAsyncClient(api_key="AQ.test", client=fake_client)
+
+        result = asyncio.run(
+            client.chat(
+                model="gemini-2.5-flash",
+                messages=[{"role": "user", "content": "구조화 응답을 만들어줘"}],
+                format={"type": "object"},
+            )
+        )
+
+        self.assertEqual(result, {"message": {"content": '{"entries": [{"id": "entry-1"}]}'}})
+
+    def test_uses_parsed_response_when_text_accessor_is_unavailable(self) -> None:
+        class Response:
+            parsed = {"ok": True}
+
+            @property
+            def text(self):
+                raise ValueError("text accessor is unavailable")
+
+        self.assertEqual(
+            GeminiAsyncClient._response_content(Response()),
+            '{"ok": true}',
+        )
 
     def test_closes_underlying_async_client(self) -> None:
         fake_client = FakeGeminiClient()

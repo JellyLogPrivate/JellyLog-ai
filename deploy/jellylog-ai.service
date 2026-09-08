@@ -14,10 +14,18 @@ ExecStart=/opt/jellylog-ai-server/venv/bin/uvicorn app.main:app --host 0.0.0.0 -
 Restart=always
 RestartSec=5
 TimeoutStopSec=30
+UMask=0077
 
 NoNewPrivileges=true
 PrivateTmp=true
+ProtectHome=true
 ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
 ReadWritePaths=/opt/jellylog-ai-server
 
 [Install]
