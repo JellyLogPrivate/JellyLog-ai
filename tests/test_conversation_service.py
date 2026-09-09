@@ -1,6 +1,7 @@
 import asyncio
 import json
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -74,7 +75,7 @@ class ConversationServiceTests(unittest.TestCase):
         self.assertIn("오늘 퇴근 후 가장 먼저 떠오른 장면은 무엇이야?", llm_prompt)
         self.assertNotIn("conversation-20260820-01", llm_prompt)
         self.assertEqual(
-            client.calls[0]["options"]["max_output_tokens"], 512
+            client.calls[0]["options"]["max_output_tokens"], 768
         )
         self.assertEqual(client.calls[0]["options"]["temperature"], 0.7)
 
@@ -214,6 +215,29 @@ class ConversationServiceTests(unittest.TestCase):
         self.assertEqual(result.generation_mode, "llm")
         self.assertEqual(len(client.calls), 2)
 
+    def test_accepts_a_code_fenced_minimal_structured_reply(self) -> None:
+        class MinimalStructuredClient:
+            async def chat(self, **_kwargs):
+                return {
+                    "message": {
+                        "content": (
+                            "```json\n"
+                            '{"reply":"밥을 챙겨 먹었다니 다행이야. 오늘 식사는 어땠어?"}'
+                            "\n```"
+                        )
+                    }
+                }
+
+        service = ConversationService(
+            client=MinimalStructuredClient(),
+            llm_semaphore=asyncio.Semaphore(1),
+        )
+
+        result = asyncio.run(service.generate_reply(self._request(user_message="밥먹었어")))
+
+        self.assertEqual(result.generation_mode, "llm")
+        self.assertEqual(result.reply, "밥을 챙겨 먹었다니 다행이야. 오늘 식사는 어땠어?")
+
     def test_assistant_call_can_use_high_reasoning_without_over_inference(self) -> None:
         client = FakeOllamaClient("응, 듣고 있어. 무슨 이야기부터 해볼까?")
         service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
@@ -293,6 +317,27 @@ class ConversationServiceTests(unittest.TestCase):
         result = ConversationService._fallback_result(request)
 
         self.assertNotEqual(result.reply, previous_reply)
+
+    def test_request_budget_stops_retries_after_a_slow_model_call(self) -> None:
+        class SlowClient:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def chat(self, **_kwargs):
+                self.calls += 1
+                await asyncio.sleep(1)
+                return {"message": {"content": '{"reply":"늦은 응답이에요."}'}}
+
+        client = SlowClient()
+        service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
+
+        with patch.object(settings, "LLM_REQUEST_TIMEOUT_SECONDS", 0.01), patch.object(
+            settings, "GEMINI_TIMEOUT_SECONDS", 1.0
+        ):
+            result = asyncio.run(service.generate_reply(self._request()))
+
+        self.assertEqual(result.generation_mode, "fallback")
+        self.assertEqual(client.calls, 1)
 
 
 class ConversationEndpointTests(unittest.TestCase):

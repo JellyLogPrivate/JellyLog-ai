@@ -45,6 +45,8 @@ class ConfigSecurityTests(unittest.TestCase):
             "MAX_CONCURRENT_LLM_CALLS",
             "GEMINI_TIMEOUT_SECONDS",
             "GEMINI_REPORT_TIMEOUT_SECONDS",
+            "LLM_REQUEST_TIMEOUT_SECONDS",
+            "REPORT_REQUEST_TIMEOUT_SECONDS",
         ):
             environment.pop(name, None)
 
@@ -57,7 +59,9 @@ class ConfigSecurityTests(unittest.TestCase):
                     "print(settings.GEMINI_MODEL); "
                     "print(settings.MAX_CONCURRENT_LLM_CALLS); "
                     "print(settings.GEMINI_TIMEOUT_SECONDS); "
-                    "print(settings.GEMINI_REPORT_TIMEOUT_SECONDS)"
+                    "print(settings.GEMINI_REPORT_TIMEOUT_SECONDS); "
+                    "print(settings.LLM_REQUEST_TIMEOUT_SECONDS); "
+                    "print(settings.REPORT_REQUEST_TIMEOUT_SECONDS)"
                 ),
             ],
             cwd=os.getcwd(),
@@ -70,7 +74,7 @@ class ConfigSecurityTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             result.stdout.splitlines(),
-            ["gemini-2.5-flash", "1", "30.0", "60.0"],
+            ["gemini-2.5-flash", "1", "30.0", "60.0", "25.0", "80.0"],
         )
 
     def test_production_requires_gemini_api_key(self) -> None:
