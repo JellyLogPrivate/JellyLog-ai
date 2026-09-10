@@ -289,7 +289,7 @@ class ReportServiceTests(unittest.TestCase):
         self.assertTrue(result.voice_observation.comparison_available)
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(
-            client.calls[0]["options"]["max_output_tokens"], 1_024
+            client.calls[0]["options"]["max_output_tokens"], 4096
         )
         llm_context = client.calls[0]["messages"][1]["content"]
         self.assertNotIn("pitch_median_hz", llm_context)

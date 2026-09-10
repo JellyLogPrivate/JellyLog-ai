@@ -320,6 +320,20 @@ class ReportContent(ReportSchema):
     notice: str = REPORT_NOTICE
 
 
+class GroundedReportText(ReportSchema):
+    text: str = Field(min_length=1, max_length=350)
+    evidence_entry_ids: list[str] = Field(min_length=1, max_length=4)
+
+
+class ReportNarrative(ReportSchema):
+    opening: GroundedReportText
+    reflections: list[GroundedReportText] = Field(min_length=1, max_length=2)
+
+
+class EmpatheticReportDraft(ReportExcerpts):
+    narrative: ReportNarrative | None = None
+
+
 class SupportResource(ReportSchema):
     name: str
     contact: str
@@ -333,7 +347,7 @@ class ReportSafety(ReportSchema):
 
 
 class ReportData(ReportSchema):
-    content_policy: Literal["source-excerpts-v1"] = "source-excerpts-v1"
+    content_policy: Literal["source-excerpts-v1", "grounded-empathy-v1"] = "source-excerpts-v1"
     status: Literal["complete", "insufficient_data", "safety_support"]
     generation_mode: Literal["llm", "fallback", "safety"]
     period: ReportPeriod
