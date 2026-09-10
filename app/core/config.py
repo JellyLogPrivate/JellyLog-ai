@@ -71,6 +71,9 @@ class Settings:
         minimum=1.0,
         maximum=120.0,
     )
+    AUDIO_TRANSCRIPTION_TIMEOUT_SECONDS: float = _float_env(
+        "AUDIO_TRANSCRIPTION_TIMEOUT_SECONDS", 25.0, minimum=1.0, maximum=30.0,
+    )
     AUDIO_UPLOAD_TIMEOUT_SECONDS: float = _float_env(
         "AUDIO_UPLOAD_TIMEOUT_SECONDS",
         30.0,

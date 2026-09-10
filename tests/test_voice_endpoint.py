@@ -1,20 +1,29 @@
 import io
+import asyncio
 import math
 import shutil
 import unittest
 import wave
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.core.config import settings
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is required for voice endpoint tests")
 class VoiceEndpointTests(unittest.TestCase):
-    def _wav_bytes(self) -> bytes:
+    def setUp(self):
+        self.transcribe = AsyncMock(return_value='{"transcript":"오늘 점심은 맛있게 먹었어요"}')
+        patcher = patch('app.clients.gemini_client.GeminiAsyncClient.transcribe_audio', self.transcribe)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _wav_bytes(self, amplitude=10_000) -> bytes:
         sample_rate = 16_000
         samples = [
-            int(10_000 * math.sin(2 * math.pi * 180 * index / sample_rate))
+            int(amplitude * math.sin(2 * math.pi * 180 * index / sample_rate))
             for index in range(sample_rate)
         ]
         buffer = io.BytesIO()
@@ -36,7 +45,10 @@ class VoiceEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         data = response.json()["data"]
         self.assertEqual(data["format"], "wav")
-        self.assertEqual(data["transcript_source"], "client")
+        self.assertEqual(data["transcript_source"], "server")
+        self.assertEqual(data["transcript"], "오늘 점심은 맛있게 먹었어요")
+        self.assertIsNotNone(data["metrics"]["speaking_rate_words_per_second"])
+        self.assertTrue(self.transcribe.call_args.kwargs['audio'].startswith(b'RIFF'))
         self.assertIsNotNone(data["metrics"]["pitch_median_hz"])
 
     def test_rejects_unsupported_upload(self) -> None:
@@ -57,3 +69,45 @@ class VoiceEndpointTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["data"]["format"], "webm")
+
+    def test_no_client_transcript_needed(self):
+        with TestClient(app) as client:
+            response = client.post('/api/v1/voice/analyze', files={
+                'audio': ('answer.wav', self._wav_bytes(), 'audio/wav'),
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['data']['transcript_source'], 'server')
+
+    def test_silence_does_not_call_transcription(self):
+        with TestClient(app) as client:
+            response = client.post('/api/v1/voice/analyze', files={
+                'audio': ('answer.wav', self._wav_bytes(0), 'audio/wav'),
+            }, data={'transcript': '조작된 전사문'})
+        self.assertEqual(response.status_code, 422)
+        self.transcribe.assert_not_called()
+
+    def test_transcription_timeout_releases_capacity(self):
+        async def slow(**kwargs):
+            await asyncio.sleep(1)
+        self.transcribe.side_effect = slow
+        with patch.object(settings, 'AUDIO_TRANSCRIPTION_TIMEOUT_SECONDS', 0.01), TestClient(app) as client:
+            response = client.post('/api/v1/voice/analyze', files={
+                'audio': ('answer.wav', self._wav_bytes(), 'audio/wav'),
+            })
+            self.assertEqual(response.status_code, 408)
+            self.transcribe.side_effect = None
+            response = client.post('/api/v1/voice/analyze', files={
+                'audio': ('answer.wav', self._wav_bytes(), 'audio/wav'),
+            })
+            self.assertEqual(response.status_code, 200)
+
+    def test_transcription_failure_is_not_a_successful_placeholder(self):
+        for result, expected in [('{"transcript":""}', 422), ('not json', 502),
+                                 ('{"transcript":"' + '가' * 5001 + '"}', 502)]:
+            with self.subTest(expected=expected), TestClient(app) as client:
+                self.transcribe.return_value = result
+                response = client.post('/api/v1/voice/analyze', files={
+                    'audio': ('answer.wav', self._wav_bytes(), 'audio/wav'),
+                })
+                self.assertEqual(response.status_code, expected)
+                self.assertNotIn('data', response.json())

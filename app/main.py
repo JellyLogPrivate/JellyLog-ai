@@ -19,6 +19,7 @@ from app.services.conversation_service import ConversationService
 from app.services.question_service import QuestionService
 from app.services.report_service import ReportService
 from app.services.voice_analysis_service import VoiceAnalysisService
+from app.services.voice_transcription_service import VoiceTranscriptionService
 
 logging.basicConfig(level=logging.INFO)
 
@@ -39,6 +40,7 @@ async def lifespan(app: FastAPI):
         decode_timeout_seconds=settings.AUDIO_ANALYSIS_TIMEOUT_SECONDS,
     )
     app.state.voice_analysis_semaphore = asyncio.Semaphore(settings.MAX_CONCURRENT_AUDIO_ANALYSES)
+    app.state.voice_transcription_service = VoiceTranscriptionService(client, llm_semaphore)
 
     yield
 
