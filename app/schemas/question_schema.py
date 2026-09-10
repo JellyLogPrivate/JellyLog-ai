@@ -1,4 +1,5 @@
 from typing import Literal
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -19,6 +20,10 @@ class DailyQuestionRequest(BaseModel):
     category: str = Field(default="휴식", min_length=1, max_length=20, description="질문 카테고리", examples=["휴식"])
     time_zone: str = Field(default="22시 (밤)", min_length=1, max_length=20, description="현재 시간대", examples=["22시 (밤)"])
     past_context: str | None = Field(default="", max_length=300, description="이전 대화 맥락", examples=["어제 야근함"])
+    previous_questions: list[Annotated[str, Field(min_length=1, max_length=300)]] = Field(
+        default_factory=list, max_length=14,
+        description="같은 사용자에게 이전에 제공한 최근 질문임. 최신순 최대 14개이며 답변 본문은 포함하지 않음.",
+    )
     self_check_context: QuestionSelfCheckContext | None = Field(
         default=None,
         description="자가진단 결과의 최소 요약임. 원문 답변·점수는 포함하지 않음.",
@@ -46,6 +51,7 @@ class DailyQuestionData(BaseModel):
     category: str
     time_zone: str
     question: str
+    diversity_checked: bool = Field(default=False, description="전달된 이전 질문과 유사도 검증을 통과했는지 여부임")
     generation_mode: Literal["llm", "fallback", "safety"] = Field(
         description="llm은 모델 생성, fallback은 기본 질문, safety는 지원 우선 질문임"
     )
