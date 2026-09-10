@@ -24,7 +24,7 @@ class VoiceMetrics(VoiceSchema):
         default=None,
         ge=0,
         le=10,
-        description="클라이언트가 제공한 전사문 기준 초당 어절 수. 전사문이 없으면 null",
+        description="전사문 기준 초당 어절 수. 발화 추정 길이가 짧거나 속도가 비현실적이면 null",
     )
     pitch_median_hz: FiniteFloat | None = Field(
         default=None,
@@ -56,9 +56,10 @@ class VoiceAnalysisData(VoiceSchema):
     sample_rate_hz: int = Field(ge=8_000, le=48_000, description="분석에 사용한 정규화 샘플레이트")
     quality: Literal["good", "low", "insufficient"]
     quality_notes: list[str] = Field(default_factory=list, max_length=10)
-    transcript_source: Literal["client", "not_provided"] = Field(
-        description="말속도 계산에 사용한 전사문의 출처. client 값은 클라이언트 제공 전사문임",
+    transcript_source: Literal["server", "client", "not_provided"] = Field(
+        description="전사문 출처. 음성 분석 API는 server를 반환함. client/not_provided는 기존 기록 호환용임",
     )
+    transcript: str | None = Field(default=None, max_length=5_000, description="서버가 인식한 발화 원문. 기존 기록은 null일 수 있음")
     metrics: VoiceMetrics
     analysis_notice: str = Field(
         default=(

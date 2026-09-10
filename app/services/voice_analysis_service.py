@@ -1,4 +1,6 @@
 import logging
+import io
+import wave
 import math
 import statistics
 import subprocess
@@ -45,6 +47,22 @@ class VoiceAnalysisService:
         transcript: str | None = None,
     ) -> VoiceAnalysisData:
         pcm_samples = self._decode_to_pcm(content)
+        return self._analyze_pcm(pcm_samples, source_format, transcript)
+
+    def analyze_with_wav(self, content: bytes, source_format: str) -> tuple[VoiceAnalysisData, bytes]:
+        pcm_samples = self._decode_to_pcm(content)
+        data = self._analyze_pcm(pcm_samples, source_format)
+        output = io.BytesIO()
+        if sys.byteorder != "little":
+            pcm_samples.byteswap()
+        with wave.open(output, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(self._sample_rate_hz)
+            wav.writeframes(pcm_samples.tobytes())
+        return data, output.getvalue()
+
+    def _analyze_pcm(self, pcm_samples: array, source_format: str, transcript: str | None = None) -> VoiceAnalysisData:
         duration = len(pcm_samples) / self._sample_rate_hz
         if duration > self._max_duration_seconds:
             raise VoiceAnalysisError(

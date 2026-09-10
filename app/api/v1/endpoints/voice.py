@@ -73,7 +73,7 @@ def _release_after_background_analysis(task: asyncio.Task, semaphore: asyncio.Se
 async def analyze_voice(
     request: Request,
     audio: Annotated[UploadFile, File(description="WAV, MP3, M4A, AAC, OGG, OPUS 또는 WebM 음성 파일")],
-    transcript: Annotated[str | None, Form(max_length=5_000)] = None,
+    transcript: Annotated[str | None, Form(max_length=5_000, description="구버전 호환용. 입력값은 사용하지 않고 서버에서 전사함")] = None,
     voice_analysis_service: VoiceAnalysisService = Depends(get_voice_analysis_service),
 ):
     suffix = Path(audio.filename or "").suffix.lower()
@@ -109,17 +109,17 @@ async def analyze_voice(
 
     worker = asyncio.create_task(
         asyncio.to_thread(
-            voice_analysis_service.analyze,
+            voice_analysis_service.analyze_with_wav,
             content,
             _source_format(audio),
-            transcript,
         )
     )
     release_in_finally = True
     try:
-        data = await asyncio.wait_for(
+        data, wav = await asyncio.wait_for(
             asyncio.shield(worker), timeout=settings.AUDIO_ANALYSIS_TIMEOUT_SECONDS + 1
         )
+        data = await request.app.state.voice_transcription_service.complete(data, wav)
     except asyncio.TimeoutError as exc:
         worker.add_done_callback(
             lambda task: _release_after_background_analysis(task, semaphore)

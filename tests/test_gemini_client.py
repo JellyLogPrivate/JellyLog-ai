@@ -29,6 +29,25 @@ class FakeGeminiClient:
 
 
 class GeminiAsyncClientTests(unittest.TestCase):
+    def test_transcription_sends_wav_and_rejects_truncated_output(self):
+        from unittest.mock import AsyncMock
+        fake = FakeGeminiClient()
+        fake.aio.models.generate_content = AsyncMock(return_value=SimpleNamespace(
+            text='{"transcript":"안녕하세요"}',
+            candidates=[SimpleNamespace(finish_reason="STOP")],
+        ))
+        client = GeminiAsyncClient(api_key="test", client=fake)
+        result = asyncio.run(client.transcribe_audio(model="gemini-2.5-flash", audio=b"wav bytes"))
+        self.assertIn("안녕하세요", result)
+        call = fake.aio.models.generate_content.call_args.kwargs
+        part = call['contents'][0].parts[1]
+        self.assertEqual(part.inline_data.mime_type, 'audio/wav')
+        self.assertEqual(part.inline_data.data, b'wav bytes')
+        self.assertEqual(call['config'].max_output_tokens, 8192)
+        fake.aio.models.generate_content.return_value.candidates[0].finish_reason = 'MAX_TOKENS'
+        with self.assertRaises(RuntimeError):
+            asyncio.run(client.transcribe_audio(model="gemini-2.5-flash", audio=b"wav"))
+
     def test_maps_messages_and_structured_output_to_gemini_request(self) -> None:
         fake_client = FakeGeminiClient()
         client = GeminiAsyncClient(api_key="AQ.test", client=fake_client)

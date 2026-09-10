@@ -4,6 +4,7 @@
 
 - Python 3.11 이상 필요함. 현재 프로젝트는 Python 3.13.12에서 검증함.
 - 음성 분석용 FFmpeg 필요함.
+- 녹음 파일은 서버에서 Gemini로 전사하고 음량·무음·피치 등 음향 지표를 직접 계산함. 전사에도 `GEMINI_API_KEY`가 필요하며, 음성이 외부 제공사로 전달됨. 상세 동작과 배포 순서는 [음성 분석 API](docs/voice-analysis.md) 참고함.
 - 질문·대화·리포트 생성용 Gemini Developer API 키 필요함.
 
 ## 1. 프로젝트와 Python 환경 설정
