@@ -1,6 +1,7 @@
 import asyncio
 import json
 import unittest
+from unittest.mock import patch
 
 from app.core.config import settings
 from app.schemas.report_schema import EmotionAnalysisRequest, ReportGenerateRequest
@@ -138,6 +139,41 @@ class ReportServiceTests(unittest.TestCase):
         self.assertEqual(result.entries[0].id, "entry-1")
         self.assertEqual(result.entries[0].keywords, ["휴식"])
 
+    def test_normalizes_model_only_metadata_and_excess_keywords(self) -> None:
+        llm_output = json.dumps(
+            {
+                "analysis_version": "model-v0",
+                "model_note": "ignore",
+                "entries": [
+                    {
+                        "id": "entry-1",
+                        "fatigue": 0.2,
+                        "stress": 0.1,
+                        "anxiety": 0,
+                        "low_mood": 0,
+                        "positive_affect": 0.5,
+                        "self_compassion": 0.4,
+                        "confidence": 0.8,
+                        "keywords": ["휴식", " 휴식 ", "점심", "햇살"],
+                        "extra_field": True,
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+        service = ReportService(
+            client=FakeOllamaClient(llm_output),
+            llm_semaphore=asyncio.Semaphore(1),
+        )
+        request = EmotionAnalysisRequest.model_validate(
+            {"entries": [{"id": "entry-1", "text": "점심에 잠깐 쉬었어요."}]}
+        )
+
+        result = asyncio.run(service.analyze_emotions(request))
+
+        self.assertEqual(result.analysis_version, "semantic-v1")
+        self.assertEqual(result.entries[0].keywords, ["휴식", "점심", "햇살"])
+
     def test_rejects_emotion_analysis_when_the_llm_omits_an_entry(self) -> None:
         client = FakeOllamaClient(
             json.dumps(
@@ -155,6 +191,35 @@ class ReportServiceTests(unittest.TestCase):
 
         with self.assertRaises(EmotionAnalysisUnavailable):
             asyncio.run(service.analyze_emotions(request))
+
+    def test_emotion_analysis_respects_the_total_report_request_budget(self) -> None:
+        class SlowClient:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def chat(self, **_kwargs):
+                self.calls += 1
+                await asyncio.sleep(1)
+                return {"message": {"content": '{"entries": []}'}}
+
+        client = SlowClient()
+        service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
+        request = EmotionAnalysisRequest.model_validate(
+            {
+                "entries": [
+                    {"id": f"entry-{index}", "text": "짧은 기록이에요."}
+                    for index in range(16)
+                ]
+            }
+        )
+
+        with patch.object(settings, "REPORT_REQUEST_TIMEOUT_SECONDS", 0.01), patch.object(
+            settings, "GEMINI_REPORT_TIMEOUT_SECONDS", 1.0
+        ):
+            with self.assertRaises(EmotionAnalysisUnavailable):
+                asyncio.run(service.analyze_emotions(request))
+
+        self.assertEqual(client.calls, 1)
 
     def test_skips_emotion_llm_when_the_record_has_an_immediate_safety_signal(self) -> None:
         client = FakeOllamaClient("this should not be used")
@@ -247,7 +312,7 @@ class ReportServiceTests(unittest.TestCase):
         self.assertTrue(result.voice_observation.comparison_available)
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(
-            client.calls[0]["options"]["max_output_tokens"], 512
+            client.calls[0]["options"]["max_output_tokens"], 1_024
         )
         llm_context = client.calls[0]["messages"][1]["content"]
         self.assertNotIn("pitch_median_hz", llm_context)

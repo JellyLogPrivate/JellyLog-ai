@@ -10,6 +10,7 @@ from typing import Literal
 
 from app.clients.gemini_client import LlmClient
 from app.core.config import settings
+from app.core.llm_deadline import remaining_timeout, start_deadline
 from app.core.prompts import (
     SYSTEM_CONVERSATION_PROMPT,
     SYSTEM_CONVERSATION_REPAIR_PROMPT,
@@ -113,37 +114,22 @@ _INCOMPLETE_KOREAN_ENDING = re.compile(
     r"마저|조차|이라|라서|하면서|하며|하고서|한 채|중에"
     r")$"
 )
-_CONVERSATION_GENERATION_SCHEMA = {
+_CONVERSATION_REPLY_SCHEMA = {
     "type": "object",
     "properties": {
-        "intent": {
-            "type": "string",
-            "enum": ["user_answer", "assistant_call", "clarification", "continuation", "other"],
-        },
-        "evidence": {
-            "type": "array",
-            "items": {"type": "string"},
-            "minItems": 1,
-            "maxItems": 3,
-        },
-        "missing_context": {
-            "type": "array",
-            "items": {"type": "string"},
-            "maxItems": 3,
-        },
-        "inference_risk": {
-            "type": "string",
-            "enum": ["low", "medium", "high"],
-        },
         "reply": {"type": "string"},
     },
-    "required": ["intent", "evidence", "missing_context", "inference_risk", "reply"],
+    "required": ["reply"],
 }
 _FALLBACK_REPLIES = (
     "말해줘서 고마워. 지금 마음에 남아 있는 부분을 조금 더 이야기해도 괜찮아.",
     "그 이야기를 여기 남겨줘서 고마워. 지금 가장 또렷하게 남아 있는 장면을 조금 더 들려줘도 괜찮아.",
     "오늘의 마음을 함께 남겨줘서 고마워. 그 순간에 마음속에서 가장 크게 남은 건 무엇이었어?",
     "지금 이렇게 말해준 것만으로도 충분해. 더 말하고 싶은 부분이 있다면 천천히 이어가도 괜찮아.",
+    "여기에 남겨 준 이야기를 잘 들었어. 지금은 어떤 부분이 가장 크게 남아 있어?",
+    "말을 꺼내 준 것만으로도 고마워. 이어서 들려주고 싶은 장면이 있다면 편하게 말해도 돼.",
+    "그렇게 느낀 순간이 있었구나. 지금 그 이야기에서 더 남기고 싶은 부분이 있을까?",
+    "네 이야기를 조금 더 듣고 싶어. 지금 떠오르는 것을 천천히 이어서 말해도 괜찮아.",
 )
 
 
@@ -175,16 +161,18 @@ class ConversationService:
             logger.warning("Conversation request exceeded the LLM context budget; using fallback.")
             return self._fallback_result(req)
 
+        deadline = start_deadline(settings.LLM_REQUEST_TIMEOUT_SECONDS)
         for attempt in range(1, settings.MAX_GENERATION_RETRIES + 1):
             raw_reply = await self._call_llm(
                 user_prompt,
                 attempt,
+                deadline=deadline,
                 options={
                     "temperature": 0.7,
                     "top_p": 0.9,
-                    "max_output_tokens": 512,
+                    "max_output_tokens": 768,
                 },
-                format=_CONVERSATION_GENERATION_SCHEMA,
+                format=_CONVERSATION_REPLY_SCHEMA,
             )
             if raw_reply is None:
                 continue
@@ -194,7 +182,7 @@ class ConversationService:
                 continue
             if not self._is_complete_reply(reply):
                 logger.warning("Conversation LLM attempt %d produced an incomplete reply; requesting a rewrite.", attempt)
-                reply = await self._repair_reply(req, reply, attempt)
+                reply = await self._repair_reply(req, reply, attempt, deadline)
                 if (
                     reply is None
                     or not self._is_complete_reply(reply)
@@ -233,6 +221,7 @@ class ConversationService:
         user_prompt: str,
         attempt: int,
         *,
+        deadline: float,
         system_prompt: str = SYSTEM_CONVERSATION_PROMPT,
         options: dict[str, float | int] | None = None,
         format: dict[str, object] | None = None,
@@ -240,10 +229,20 @@ class ConversationService:
     ) -> str | None:
         acquired = False
         try:
+            queue_timeout = remaining_timeout(
+                deadline, settings.LLM_QUEUE_TIMEOUT_SECONDS
+            )
+            if queue_timeout is None:
+                logger.warning("%s attempt %d skipped because the request budget expired.", operation, attempt)
+                return None
             await asyncio.wait_for(
-                self._semaphore.acquire(), timeout=settings.LLM_QUEUE_TIMEOUT_SECONDS
+                self._semaphore.acquire(), timeout=queue_timeout
             )
             acquired = True
+            response_timeout = remaining_timeout(deadline, settings.GEMINI_TIMEOUT_SECONDS)
+            if response_timeout is None:
+                logger.warning("%s attempt %d skipped because the request budget expired.", operation, attempt)
+                return None
             response = await asyncio.wait_for(
                 self._client.chat(
                     model=settings.GEMINI_MODEL,
@@ -254,11 +253,11 @@ class ConversationService:
                     options=options or {
                         "temperature": 0.7,
                         "top_p": 0.9,
-                        "max_output_tokens": 512,
+                        "max_output_tokens": 768,
                     },
                     format=format,
                 ),
-                timeout=settings.GEMINI_TIMEOUT_SECONDS,
+                timeout=response_timeout,
             )
             return response["message"]["content"].strip()
         except asyncio.TimeoutError:
@@ -275,6 +274,7 @@ class ConversationService:
         req: ConversationReplyRequest,
         candidate_reply: str,
         attempt: int,
+        deadline: float,
     ) -> str | None:
         repair_prompt = json.dumps(
             {
@@ -288,6 +288,7 @@ class ConversationService:
         raw_repair = await self._call_llm(
             repair_prompt,
             attempt,
+            deadline=deadline,
             system_prompt=SYSTEM_CONVERSATION_REPAIR_PROMPT,
             options={
                 "temperature": 0.7,
@@ -327,30 +328,28 @@ class ConversationService:
     def _extract_structured_reply(cls, raw_reply: object) -> str | None:
         if not isinstance(raw_reply, str):
             return None
+        json_reply = cls._extract_json_object(raw_reply)
+        if json_reply is None:
+            return None
         try:
-            payload = json.loads(raw_reply)
+            payload = json.loads(json_reply)
         except json.JSONDecodeError:
             return None
         if not isinstance(payload, dict):
             return None
-
-        intent = payload.get("intent")
-        inference_risk = payload.get("inference_risk")
-        evidence = payload.get("evidence")
-        missing_context = payload.get("missing_context")
-        if intent not in {"user_answer", "assistant_call", "clarification", "continuation", "other"}:
-            return None
-        if inference_risk not in {"low", "medium", "high"}:
-            return None
-        if not isinstance(evidence, list) or not 1 <= len(evidence) <= 3:
-            return None
-        if not all(isinstance(item, str) and item.strip() for item in evidence):
-            return None
-        if not isinstance(missing_context, list) or len(missing_context) > 3:
-            return None
-        if not all(isinstance(item, str) and item.strip() for item in missing_context):
-            return None
         return cls._clean_reply(payload.get("reply"))
+
+    @staticmethod
+    def _extract_json_object(raw_reply: str) -> str | None:
+        stripped = raw_reply.strip()
+        if stripped.startswith("```"):
+            stripped = re.sub(r"^```(?:json)?\s*", "", stripped, flags=re.IGNORECASE)
+            stripped = re.sub(r"\s*```$", "", stripped)
+        start = stripped.find("{")
+        end = stripped.rfind("}")
+        if start == -1 or end <= start:
+            return None
+        return stripped[start : end + 1]
 
     @staticmethod
     def _contains_prohibited_reply(reply: str) -> bool:
@@ -368,10 +367,14 @@ class ConversationService:
             [req.conversation_id or "", req.user_message, str(len(req.messages))]
         ).encode("utf-8")
         previous_replies = {
-            message.content for message in req.messages if message.role == "assistant"
+            _REPLY_WHITESPACE.sub(" ", message.content.strip())
+            for message in req.messages
+            if message.role == "assistant"
         }
         candidates = tuple(
-            reply for reply in _FALLBACK_REPLIES if reply not in previous_replies
+            reply
+            for reply in _FALLBACK_REPLIES
+            if _REPLY_WHITESPACE.sub(" ", reply.strip()) not in previous_replies
         )
         if not candidates:
             candidates = _FALLBACK_REPLIES

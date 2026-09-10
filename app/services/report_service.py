@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from app.clients.gemini_client import LlmClient
 from app.core.config import settings
+from app.core.llm_deadline import remaining_timeout, start_deadline
 from app.core.prompts import SYSTEM_EMOTION_ANALYSIS_PROMPT, SYSTEM_REPORT_PROMPT
 from app.schemas.report_schema import (
     EmotionAnalysisData,
@@ -198,8 +199,9 @@ class ReportService:
             return self._fallback_response(req, coverage, voice_observation, status="complete")
         valid_entry_ids = {entry.id for entry in req.entries}
         recurring_tag_evidence_ids = self._recurring_tag_evidence_ids(req.entries)
+        deadline = start_deadline(settings.REPORT_REQUEST_TIMEOUT_SECONDS)
         for attempt in range(1, settings.MAX_REPORT_GENERATION_RETRIES + 1):
-            raw_content = await self._call_llm(context, attempt)
+            raw_content = await self._call_llm(context, attempt, deadline)
             if raw_content is None:
                 continue
             report = self._parse_and_validate_report(
@@ -234,20 +236,26 @@ class ReportService:
             return EmotionAnalysisData()
 
         analyzed_entries = []
+        deadline = start_deadline(settings.REPORT_REQUEST_TIMEOUT_SECONDS)
         for offset in range(0, len(req.entries), _EMOTION_ANALYSIS_BATCH_SIZE):
             batch = req.entries[offset : offset + _EMOTION_ANALYSIS_BATCH_SIZE]
             context = self._build_emotion_analysis_context(batch)
-            result = await self._analyze_emotion_batch(batch, context)
+            result = await self._analyze_emotion_batch(batch, context, deadline)
             if result is None:
                 raise EmotionAnalysisUnavailable("감정 강도 분석 결과를 생성하지 못했습니다.")
             analyzed_entries.extend(result.entries)
 
         return EmotionAnalysisData(entries=analyzed_entries)
 
-    async def _analyze_emotion_batch(self, entries, context: str) -> EmotionAnalysisData | None:
+    async def _analyze_emotion_batch(
+        self,
+        entries,
+        context: str,
+        deadline: float,
+    ) -> EmotionAnalysisData | None:
         expected_ids = {entry.id for entry in entries}
         for attempt in range(1, settings.MAX_REPORT_GENERATION_RETRIES + 1):
-            raw_content = await self._call_emotion_llm(context, attempt)
+            raw_content = await self._call_emotion_llm(context, attempt, deadline)
             if raw_content is None:
                 continue
             result = self._parse_emotion_analysis(raw_content, expected_ids)
@@ -256,13 +264,30 @@ class ReportService:
             logger.warning("Emotion analysis LLM attempt %d produced an invalid result.", attempt)
         return None
 
-    async def _call_emotion_llm(self, context: str, attempt: int) -> str | None:
+    async def _call_emotion_llm(
+        self,
+        context: str,
+        attempt: int,
+        deadline: float,
+    ) -> str | None:
         acquired = False
         try:
+            queue_timeout = remaining_timeout(
+                deadline, settings.LLM_QUEUE_TIMEOUT_SECONDS
+            )
+            if queue_timeout is None:
+                logger.warning("Emotion analysis LLM attempt %d skipped because the request budget expired.", attempt)
+                return None
             await asyncio.wait_for(
-                self._semaphore.acquire(), timeout=settings.LLM_QUEUE_TIMEOUT_SECONDS
+                self._semaphore.acquire(), timeout=queue_timeout
             )
             acquired = True
+            response_timeout = remaining_timeout(
+                deadline, settings.GEMINI_REPORT_TIMEOUT_SECONDS
+            )
+            if response_timeout is None:
+                logger.warning("Emotion analysis LLM attempt %d skipped because the request budget expired.", attempt)
+                return None
             response = await asyncio.wait_for(
                 self._client.chat(
                     model=settings.GEMINI_MODEL,
@@ -275,10 +300,10 @@ class ReportService:
                         "temperature": 0,
                         "top_p": 1,
                         "seed": 42,
-                        "max_output_tokens": 1_600,
+                        "max_output_tokens": 2_048,
                     },
                 ),
-                timeout=settings.GEMINI_REPORT_TIMEOUT_SECONDS,
+                timeout=response_timeout,
             )
             return response["message"]["content"].strip()
         except asyncio.TimeoutError:
@@ -314,12 +339,17 @@ class ReportService:
             logger.warning("Emotion analysis LLM returned a non-JSON response.")
             return None
         try:
-            result = EmotionAnalysisData.model_validate_json(json_content)
+            result = EmotionAnalysisData.model_validate(
+                ReportService._normalize_emotion_analysis_payload(json_content)
+            )
         except ValidationError as exc:
             logger.warning(
                 "Emotion analysis LLM returned JSON that does not match the schema: %s",
                 exc.errors(include_url=False, include_input=False),
             )
+            return None
+        except (TypeError, ValueError):
+            logger.warning("Emotion analysis LLM returned JSON with an invalid top-level shape.")
             return None
 
         actual_ids = {entry.id for entry in result.entries}
@@ -328,13 +358,77 @@ class ReportService:
             return None
         return result
 
-    async def _call_llm(self, context: str, attempt: int) -> str | None:
+    @staticmethod
+    def _normalize_emotion_analysis_payload(json_content: str) -> dict[str, object]:
+        payload = json.loads(json_content)
+        if not isinstance(payload, dict):
+            raise ValueError("Emotion analysis payload must be an object.")
+        raw_entries = payload.get("entries")
+        if not isinstance(raw_entries, list):
+            raise ValueError("Emotion analysis entries must be a list.")
+
+        normalized_entries: list[dict[str, object]] = []
+        numeric_fields = (
+            "fatigue",
+            "stress",
+            "anxiety",
+            "low_mood",
+            "positive_affect",
+            "self_compassion",
+            "confidence",
+        )
+        for raw_entry in raw_entries:
+            if not isinstance(raw_entry, dict):
+                raise ValueError("Emotion analysis entry must be an object.")
+            raw_keywords = raw_entry.get("keywords")
+            if not isinstance(raw_keywords, list) or not all(
+                isinstance(keyword, str) for keyword in raw_keywords
+            ):
+                raise ValueError("Emotion analysis keywords must be a string list.")
+
+            keywords: list[str] = []
+            for raw_keyword in raw_keywords:
+                keyword = raw_keyword.strip()
+                if keyword and keyword not in keywords:
+                    keywords.append(keyword)
+            normalized_entry: dict[str, object] = {
+                "id": raw_entry.get("id"),
+                "keywords": keywords[:3],
+            }
+            normalized_entry.update(
+                {field: raw_entry.get(field) for field in numeric_fields}
+            )
+            normalized_entries.append(normalized_entry)
+
+        return {
+            "analysis_version": "semantic-v1",
+            "entries": normalized_entries,
+        }
+
+    async def _call_llm(
+        self,
+        context: str,
+        attempt: int,
+        deadline: float,
+    ) -> str | None:
         acquired = False
         try:
+            queue_timeout = remaining_timeout(
+                deadline, settings.LLM_QUEUE_TIMEOUT_SECONDS
+            )
+            if queue_timeout is None:
+                logger.warning("Report LLM attempt %d skipped because the request budget expired.", attempt)
+                return None
             await asyncio.wait_for(
-                self._semaphore.acquire(), timeout=settings.LLM_QUEUE_TIMEOUT_SECONDS
+                self._semaphore.acquire(), timeout=queue_timeout
             )
             acquired = True
+            response_timeout = remaining_timeout(
+                deadline, settings.GEMINI_REPORT_TIMEOUT_SECONDS
+            )
+            if response_timeout is None:
+                logger.warning("Report LLM attempt %d skipped because the request budget expired.", attempt)
+                return None
             response = await asyncio.wait_for(
                 self._client.chat(
                     model=settings.GEMINI_MODEL,
@@ -346,10 +440,10 @@ class ReportService:
                     options={
                         "temperature": 0.2,
                         "top_p": 0.85,
-                        "max_output_tokens": 512,
+                        "max_output_tokens": 1_024,
                     },
                 ),
-                timeout=settings.GEMINI_REPORT_TIMEOUT_SECONDS,
+                timeout=response_timeout,
             )
             return response["message"]["content"].strip()
         except asyncio.TimeoutError:

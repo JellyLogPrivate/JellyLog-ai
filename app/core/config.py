@@ -36,6 +36,12 @@ class Settings:
     GEMINI_REPORT_TIMEOUT_SECONDS: float = _float_env(
         "GEMINI_REPORT_TIMEOUT_SECONDS", 60.0, minimum=1.0, maximum=180.0
     )
+    LLM_REQUEST_TIMEOUT_SECONDS: float = _float_env(
+        "LLM_REQUEST_TIMEOUT_SECONDS", 25.0, minimum=3.0, maximum=115.0
+    )
+    REPORT_REQUEST_TIMEOUT_SECONDS: float = _float_env(
+        "REPORT_REQUEST_TIMEOUT_SECONDS", 80.0, minimum=5.0, maximum=170.0
+    )
     LLM_QUEUE_TIMEOUT_SECONDS: float = _float_env("LLM_QUEUE_TIMEOUT_SECONDS", 2.0, minimum=0.1, maximum=30.0)
     MAX_CONCURRENT_LLM_CALLS: int = _int_env("MAX_CONCURRENT_LLM_CALLS", 1, minimum=1, maximum=16)
     MAX_GENERATION_RETRIES: int = _int_env("MAX_GENERATION_RETRIES", 3, minimum=1, maximum=5)

@@ -140,7 +140,6 @@ class GeminiAsyncClient:
             "max_output_tokens": options.get("max_output_tokens"),
             "stop_sequences": options.get("stop_sequences"),
             "seed": options.get("seed"),
-            "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
         }
         if format is not None:
             config["response_mime_type"] = "application/json"
@@ -156,5 +155,8 @@ class GeminiAsyncClient:
         return {"message": {"content": self._response_content(response)}}
 
     async def aclose(self) -> None:
-        if self._async_client is not None:
-            await self._async_client.aclose()
+        async_client = self._async_client
+        self._async_client = None
+        self._client = None
+        if async_client is not None:
+            await async_client.aclose()

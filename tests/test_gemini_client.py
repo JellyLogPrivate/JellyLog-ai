@@ -60,7 +60,7 @@ class GeminiAsyncClientTests(unittest.TestCase):
         self.assertEqual(call["config"].max_output_tokens, 64)
         self.assertEqual(call["config"].response_mime_type, "application/json")
         self.assertEqual(call["config"].response_json_schema["type"], "object")
-        self.assertTrue(call["config"].automatic_function_calling.disable)
+        self.assertIsNone(call["config"].automatic_function_calling)
 
     def test_uses_parsed_structured_response_when_text_is_empty(self) -> None:
         class ParsedModels:
@@ -98,6 +98,7 @@ class GeminiAsyncClientTests(unittest.TestCase):
         fake_client = FakeGeminiClient()
         client = GeminiAsyncClient(api_key="AQ.test", client=fake_client)
 
+        asyncio.run(client.aclose())
         asyncio.run(client.aclose())
 
         self.assertTrue(fake_client.aio.closed)

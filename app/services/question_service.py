@@ -7,6 +7,7 @@ from typing import Literal
 
 from app.clients.gemini_client import LlmClient
 from app.core.config import settings
+from app.core.llm_deadline import remaining_timeout, start_deadline
 from app.core.prompts import SYSTEM_QUESTION_PROMPT
 from app.schemas.question_schema import (
     DailyQuestionRequest,
@@ -122,6 +123,7 @@ class QuestionService:
             "자가진단·점수·등급·결과를 질문에 언급하지 마세요."
         )
 
+        deadline = start_deadline(settings.LLM_REQUEST_TIMEOUT_SECONDS)
         for attempt in range(1, settings.MAX_GENERATION_RETRIES + 1):
             temperature = 0.5 + (attempt - 1) * 0.15
 
@@ -134,6 +136,7 @@ class QuestionService:
                 num_predict=128,
                 stop=["\n", "사용자:", "답변:"],
                 attempt=attempt,
+                deadline=deadline,
             )
             if raw_content is None:
                 continue
@@ -180,13 +183,24 @@ class QuestionService:
         num_predict: int,
         stop: list[str],
         attempt: int,
+        deadline: float,
     ) -> str | None:
         acquired = False
         try:
+            queue_timeout = remaining_timeout(
+                deadline, settings.LLM_QUEUE_TIMEOUT_SECONDS
+            )
+            if queue_timeout is None:
+                logger.warning("[%d차 시도] LLM 요청 예산이 만료되었습니다.", attempt)
+                return None
             await asyncio.wait_for(
-                self._semaphore.acquire(), timeout=settings.LLM_QUEUE_TIMEOUT_SECONDS
+                self._semaphore.acquire(), timeout=queue_timeout
             )
             acquired = True
+            response_timeout = remaining_timeout(deadline, settings.GEMINI_TIMEOUT_SECONDS)
+            if response_timeout is None:
+                logger.warning("[%d차 시도] LLM 요청 예산이 만료되었습니다.", attempt)
+                return None
             response = await asyncio.wait_for(
                 self._client.chat(
                     model=settings.GEMINI_MODEL,
@@ -198,7 +212,7 @@ class QuestionService:
                         'stop_sequences': stop,
                     },
                 ),
-                timeout=settings.GEMINI_TIMEOUT_SECONDS,
+                timeout=response_timeout,
             )
             return response['message']['content'].strip()
         except asyncio.TimeoutError:
