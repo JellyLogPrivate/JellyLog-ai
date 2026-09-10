@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Protocol
 
 from google import genai
 from google.genai import types
+
+logger = logging.getLogger(__name__)
 
 
 def _simplify_response_schema(value: Any) -> Any:
@@ -145,6 +148,13 @@ class GeminiAsyncClient:
             config["response_mime_type"] = "application/json"
             config["response_json_schema"] = _simplify_response_schema(format)
 
+        if "thinking_budget" in options and model.removeprefix("models/") in {
+            "gemini-2.5-flash", "gemini-2.5-flash-lite",
+        }:
+            config["thinking_config"] = types.ThinkingConfig(
+                thinking_budget=options["thinking_budget"],
+            )
+
         response = await self._get_async_client().models.generate_content(
             model=model,
             contents=contents,
@@ -152,6 +162,18 @@ class GeminiAsyncClient:
                 **{key: value for key, value in config.items() if value is not None}
             ),
         )
+        candidates = getattr(response, "candidates", None)
+        finish_reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+        finish_reason = getattr(finish_reason, "value", finish_reason)
+        usage = getattr(response, "usage_metadata", None)
+        logger.info(
+            "Gemini response model=%s finish_reason=%s output_tokens=%s thinking_tokens=%s",
+            model, finish_reason,
+            getattr(usage, "candidates_token_count", None),
+            getattr(usage, "thoughts_token_count", None),
+        )
+        if finish_reason is not None and finish_reason != "STOP":
+            raise RuntimeError(f"Gemini response rejected: finish_reason={finish_reason}")
         return {"message": {"content": self._response_content(response)}}
 
     async def aclose(self) -> None:

@@ -1,5 +1,7 @@
 # 리포트 생성 API
 
+상담사 피드백에 따른 [자기성찰 정책](self-reflection-policy.md)을 적용함. AI는 원문 발췌 후보만 선택하며, 사용자에게 보이는 관찰 문장과 빈도는 서버가 검증·집계함.
+
 ## 문맥 기반 감정 강도 API
 
 ```http
@@ -38,14 +40,14 @@ Content-Type: application/json
         "positive_affect": 0.1,
         "self_compassion": 0.7,
         "confidence": 0.9,
-        "keywords": ["피로", "자기격려"]
+        "keywords": ["오늘 많이 피곤한 날이었다."]
       }
     ]
   }
 }
 ```
 
-AI 서버는 문맥 기반 강도와 키워드만 반환함. 일반 서버는 응답 ID·값 범위를 검증한 뒤 고정 산식으로 점수·요일 흐름·비율을 계산하고 저장함. 분석 결과가 누락되거나 형식이 맞지 않으면 일반 서버는 단어 사전으로 대체하지 않고 `502`를 반환함.
+강도는 호환성을 위해 유지하는 실험적 AI 추정값임. 실제 감정의 강도·정신건강 상태·상담 필요 여부를 판정하지 않음. `keywords`는 원문의 2~30자 완결 문장만 허용하며 감정 이름으로 바꿔 쓰거나 문장 중간을 자르면 제외함. 긴 문장은 축약하지 않고 생략함. 일반 서버가 산식과 수치 저장을 담당함.
 
 긴급 안전 신호가 있으면 모델을 호출하지 않고 `safety_level: "support"`와 빈 `entries`를 반환함. 일반 서버는 이를 안전 지원 응답으로 전환하며 리포트를 저장하지 않음.
 
@@ -122,7 +124,7 @@ Content-Type: application/json
 
 `self_check_context`는 해당 기간의 최신 자가진단 결과를 최소 요약으로 전달하는 선택 필드임. `result_level`은 `LOW`, `CARE`, `HIGH` 중 하나이고 `requires_immediate_support`는 불리언임. 원문 답변, 문항별 점수, 총점은 보내지 않음.
 
-`CARE`, `HIGH`는 리포트의 `opening`, `reflection_question` 말투에만 참고함. 관찰·반복 주제·회복 순간은 항상 `entries`의 근거 ID로만 생성함. `requires_immediate_support`가 `true`면 모델을 호출하지 않고 `safety_support` 응답을 반환함. 일반 서버는 최신 완료 결과면 이 API 호출보다 안전 지원 화면을 먼저 반환함. 이 처리는 AI 서버의 방어적 안전장치임.
+자가점검 결과는 발췌 모델에 보내지 않으며 감정 해석의 근거로 사용하지 않음. `requires_immediate_support`가 `true`면 모델을 호출하지 않고 `safety_support` 응답을 반환함. 일반 서버도 안전 지원 응답을 우선함.
 
 ## 응답
 
@@ -132,6 +134,7 @@ Content-Type: application/json
   "message": "리포트가 생성되었습니다.",
   "data": {
     "status": "complete",
+    "content_policy": "source-excerpts-v1",
     "generation_mode": "llm",
     "period": {
       "type": "monthly",
@@ -153,16 +156,16 @@ Content-Type: application/json
       "opening": "이번 기간에 남긴 기록을 차분히 정리했어요.",
       "observations": [
         {
-          "category": "기록 흐름",
-          "text": "업무 뒤 피로를 언급한 기록이 이어졌어요.",
+          "category": "원문 발췌",
+          "text": "‘회의가 길어져서 퇴근 뒤에 많이 피곤했어요.’라는 표현이 1개의 기록에 있어요.",
           "evidence_entry_ids": ["opaque-record-001"],
           "confidence": "limited"
         }
       ],
       "recurring_themes": [],
       "restorative_moments": [],
-      "reflection_question": "이번 기간에 잠깐 숨이 놓였던 순간은 언제였어?",
-      "notice": "이 리포트는 사용자가 남긴 기록을 돌아보기 위한 참고용 요약이며, 정신건강 상태를 진단하거나 판단하지 않습니다."
+      "reflection_question": "이 기록을 다시 보니 어떤 말로 남기고 싶나요? 모르겠거나 지금은 답하지 않아도 괜찮아요.",
+      "notice": "이 리포트는 사용자가 남긴 기록을 돌아보기 위한 참고용 요약이며, 감정의 의미는 사용자가 정하며 정신건강 상태를 진단하거나 판단하지 않습니다. 표현 빈도는 해당 표현이 포함된 기록 수이며 감정의 강도나 지속 기간이 아닙니다."
     },
     "voice_observation": {
       "included_record_count": 1,
@@ -189,7 +192,7 @@ Content-Type: application/json
 
 텍스트 기록이 2건 이상이면 AI 리포트 생성을 시도함. 텍스트 기록이 1건 이하이면 `status: "insufficient_data"`, `generation_mode: "fallback"`으로 간단한 리포트를 반환함. 텍스트 기록이 2건이어도 기간별 변화 추이는 제한적으로만 다룸.
 
-`recurring_themes` 항목은 서로 다른 2개 이상 기록 ID가 근거로 확인될 때만 반환함. `restorative_moments`는 단일 기록 근거도 가능함.
+`recurring_themes`는 같은 원문 문장이 서로 다른 2개 이상 기록에서 확인될 때만 반환함. 같은 기록에서 여러 번 써도 1건으로 셈. `restorative_moments`는 AI가 회복으로 해석하지 않도록 빈 배열을 반환함. 기록 빈도만으로 감정의 지속 기간이나 사건 전후의 인과·추세를 추론하지 않음.
 
 `voice_analysis.quality == "good"`인 기록만 음성 집계 후보임. 음성 수치는 감정·건강 상태를 판단하는 근거가 아님.
 

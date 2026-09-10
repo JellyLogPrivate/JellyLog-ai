@@ -13,21 +13,7 @@ class FakeOllamaClient:
         return {
             "message": {
                 "content": json.dumps(
-                    {
-                        "title": "기록을 돌아본 8월",
-                        "opening": "이번 기간에는 업무와 휴식에 관한 기록이 남아 있었어요.",
-                        "observations": [
-                            {
-                                "category": "기록 흐름",
-                                "text": "업무와 휴식에 관한 표현이 기록에 함께 있었어요.",
-                                "evidence_entry_ids": ["entry-1", "entry-2"],
-                                "confidence": "supported",
-                            }
-                        ],
-                        "recurring_themes": [],
-                        "restorative_moments": [],
-                        "reflection_question": "이번 기간에 기억하고 싶은 순간은 무엇이야?",
-                    },
+                    {"excerpts": []},
                     ensure_ascii=False,
                 )
             }
@@ -88,7 +74,7 @@ class ReportEndpointTests(unittest.TestCase):
         self.assertEqual(data["analysis_version"], "semantic-v1")
         self.assertEqual(data["entries"][0]["fatigue"], 0.8)
         self.assertEqual(data["entries"][0]["self_compassion"], 0.7)
-        self.assertEqual(data["entries"][0]["keywords"], ["피로", "자기격려"])
+        self.assertEqual(data["entries"][0]["keywords"], [])
         self.assertEqual(fake_client.last_format["required"], ["entries"])
         self.assertNotIn("$defs", fake_client.last_format)
 
