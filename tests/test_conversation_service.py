@@ -75,9 +75,37 @@ class ConversationServiceTests(unittest.TestCase):
         self.assertIn("오늘 퇴근 후 가장 먼저 떠오른 장면은 무엇이야?", llm_prompt)
         self.assertNotIn("conversation-20260820-01", llm_prompt)
         self.assertEqual(
-            client.calls[0]["options"]["max_output_tokens"], 768
+            client.calls[0]["options"]["max_output_tokens"], 1024
         )
         self.assertEqual(client.calls[0]["options"]["temperature"], 0.7)
+
+    def test_rewrites_a_repeated_answer_using_previous_messages(self) -> None:
+        previous = "그랬구나. 잠깐 쉬는 시간은 어땠어?"
+
+        class RepeatingClient(FakeOllamaClient):
+            async def chat(self, **kwargs):
+                if kwargs.get("format") is None:
+                    self.calls.append(kwargs)
+                    return {"message": {"content": "어떤 음악을 들었어?"}}
+                return await super().chat(**kwargs)
+
+        client = RepeatingClient(previous)
+        service = ConversationService(client, asyncio.Semaphore(1))
+        result = asyncio.run(service.generate_reply(self._request()))
+        self.assertEqual(result.reply, "어떤 음악을 들었어?")
+        self.assertEqual(result.generation_mode, "llm")
+        self.assertIn(previous, client.calls[1]["messages"][1]["content"])
+        self.assertEqual(client.calls[0]["options"]["thinking_budget"], 0)
+
+    def test_does_not_accept_a_repeated_rewrite(self) -> None:
+        client = FakeOllamaClient("그랬구나. 잠깐 쉬는 시간은 어땠어?")
+        result = asyncio.run(ConversationService(client, asyncio.Semaphore(1)).generate_reply(self._request()))
+        self.assertEqual(result.generation_mode, "fallback")
+
+    def test_duplicate_detection_ignores_spacing_and_punctuation(self) -> None:
+        self.assertTrue(ConversationService._repeats_history(
+            "그랬구나 잠깐 쉬는 시간은 어땠어!", self._request(),
+        ))
 
     def test_safety_signal_in_history_or_current_message_skips_llm_and_returns_support(self) -> None:
         cases = [
@@ -374,6 +402,15 @@ class ConversationEndpointTests(unittest.TestCase):
         self.assertTrue(body["data"]["can_continue"])
         self.assertEqual(body["data"]["safety"]["level"], "normal")
         self.assertEqual(len(fake_client.calls), 1)
+
+    def test_generation_failure_is_not_returned_as_a_successful_canned_reply(self) -> None:
+        with TestClient(app) as client:
+            client.app.state.conversation_service = ConversationService(
+                client=FakeOllamaClient(""), llm_semaphore=asyncio.Semaphore(1),
+            )
+            response = client.post("/api/v1/conversations/reply", json=self._payload())
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("data", response.json())
 
     def test_reply_endpoint_rejects_unknown_request_fields(self) -> None:
         payload = self._payload()

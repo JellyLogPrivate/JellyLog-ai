@@ -94,6 +94,30 @@ class GeminiAsyncClientTests(unittest.TestCase):
             '{"ok": true}',
         )
 
+    def test_rejects_truncated_response_even_when_text_is_present(self) -> None:
+        class TruncatedModels:
+            async def generate_content(self, **kwargs):
+                return SimpleNamespace(text='{"reply":"끝나지', candidates=[
+                    SimpleNamespace(finish_reason="MAX_TOKENS"),
+                ])
+
+        fake = FakeGeminiClient()
+        fake.aio.models = TruncatedModels()
+        client = GeminiAsyncClient(api_key="test", client=fake)
+        with self.assertRaisesRegex(RuntimeError, "MAX_TOKENS"):
+            asyncio.run(client.chat(model="gemini-2.5-flash", messages=[{"role": "user", "content": "안녕"}]))
+
+    def test_thinking_budget_is_only_sent_to_supported_flash_models(self) -> None:
+        for model in ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-3-flash-preview"]:
+            fake = FakeGeminiClient()
+            client = GeminiAsyncClient(api_key="test", client=fake)
+            asyncio.run(client.chat(model=model, messages=[{"role": "user", "content": "안녕"}], options={"thinking_budget": 0}))
+            config = fake.aio.models.calls[0]["config"]
+            if model == "gemini-2.5-flash":
+                self.assertEqual(config.thinking_config.thinking_budget, 0)
+            else:
+                self.assertIsNone(config.thinking_config)
+
     def test_closes_underlying_async_client(self) -> None:
         fake_client = FakeGeminiClient()
         client = GeminiAsyncClient(api_key="AQ.test", client=fake_client)

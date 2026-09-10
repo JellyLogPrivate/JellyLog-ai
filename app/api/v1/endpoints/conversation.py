@@ -28,6 +28,13 @@ async def create_conversation_reply(
             detail="대화 응답을 생성하지 못했습니다. 잠시 후 다시 시도해 주세요.",
         ) from exc
 
+    if result.generation_mode == "fallback":
+        logger.warning("Conversation generation exhausted; returning 503 instead of a canned reply.")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI 응답을 생성하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+        )
+
     return ConversationReplyResponse(
         data=ConversationReplyData(
             conversation_id=request.conversation_id,

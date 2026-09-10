@@ -15,13 +15,23 @@ _ENTRY_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]+$")
 
 REPORT_NOTICE = (
     "이 리포트는 사용자가 남긴 기록을 돌아보기 위한 참고용 요약이며, "
-    "정신건강 상태를 진단하거나 판단하지 않습니다."
+    "감정의 의미는 사용자가 정하며 정신건강 상태를 진단하거나 판단하지 않습니다. "
+    "표현 빈도는 해당 표현이 포함된 기록 수이며 감정의 강도나 지속 기간이 아닙니다."
 )
 
 
 class ReportSchema(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class ReportExcerpt(ReportSchema):
+    text: str = Field(min_length=2, max_length=100)
+    evidence_entry_ids: list[str] = Field(min_length=1, max_length=4)
+
+
+class ReportExcerpts(ReportSchema):
+    excerpts: list[ReportExcerpt] = Field(max_length=3)
 
 
 class ReportPeriod(ReportSchema):
@@ -214,8 +224,8 @@ class EmotionAnalysisEntry(ReportSchema):
         cleaned = [value.strip() for value in values if value.strip()]
         if any(len(value) > 30 for value in cleaned):
             raise ValueError("keywords의 각 항목은 최대 30자입니다.")
-        if any(not _EMOTION_TAG_PATTERN.fullmatch(value) for value in cleaned):
-            raise ValueError("keywords에는 한글, 영문, 숫자, 공백만 사용할 수 있습니다.")
+        if any(not value.isprintable() for value in cleaned):
+            raise ValueError("keywords에는 제어 문자를 사용할 수 없습니다.")
         if len(set(cleaned)) != len(cleaned):
             raise ValueError("keywords에는 중복된 값이 있습니다.")
         return cleaned
@@ -310,11 +320,6 @@ class ReportContent(ReportSchema):
     notice: str = REPORT_NOTICE
 
 
-class GeneratedReportContent(ReportContent):
-
-    observations: list[ReportObservation] = Field(min_length=1, max_length=3)
-
-
 class SupportResource(ReportSchema):
     name: str
     contact: str
@@ -328,6 +333,7 @@ class ReportSafety(ReportSchema):
 
 
 class ReportData(ReportSchema):
+    content_policy: Literal["source-excerpts-v1"] = "source-excerpts-v1"
     status: Literal["complete", "insufficient_data", "safety_support"]
     generation_mode: Literal["llm", "fallback", "safety"]
     period: ReportPeriod

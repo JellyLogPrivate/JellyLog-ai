@@ -96,7 +96,7 @@ class QuestionServiceTests(unittest.TestCase):
         result = asyncio.run(service.generate_daily_question(self._request()))
 
         self.assertEqual(result.generation_mode, "fallback")
-        self.assertEqual(result.question, "오늘 집에 오자마자 제일 먼저 한 게 뭐야?")
+        self.assertEqual(result.question, "오늘 들었던 소리 중 기억에 남는 것이 있다면 무엇이야?")
         self.assertEqual(len(client.calls), settings.MAX_GENERATION_RETRIES)
 
     def test_care_self_check_changes_fallback_question_tone(self) -> None:
@@ -115,7 +115,7 @@ class QuestionServiceTests(unittest.TestCase):
         )
 
         self.assertEqual(result.generation_mode, "fallback")
-        self.assertEqual(result.question, "오늘 평소보다 부담이 덜했던 순간이 있었어?")
+        self.assertEqual(result.question, "오늘 본 것 중 하나만 기록한다면 무엇을 남기고 싶어?")
 
     def test_rejects_llm_question_that_exposes_self_check_context(self) -> None:
         client = FakeOllamaClient(content="자가진단 결과가 CARE라서 오늘은 어때?")
@@ -133,7 +133,7 @@ class QuestionServiceTests(unittest.TestCase):
         )
 
         self.assertEqual(result.generation_mode, "fallback")
-        self.assertEqual(result.question, "오늘 평소보다 부담이 덜했던 순간이 있었어?")
+        self.assertEqual(result.question, "오늘 본 것 중 하나만 기록한다면 무엇을 남기고 싶어?")
 
     def test_returns_fallback_when_llm_raises(self) -> None:
         client = FakeOllamaClient(error=RuntimeError("Ollama unavailable"))
@@ -142,7 +142,7 @@ class QuestionServiceTests(unittest.TestCase):
         result = asyncio.run(service.generate_daily_question(self._request()))
 
         self.assertEqual(result.generation_mode, "fallback")
-        self.assertEqual(result.question, "오늘 집에 오자마자 제일 먼저 한 게 뭐야?")
+        self.assertEqual(result.question, "오늘 들었던 소리 중 기억에 남는 것이 있다면 무엇이야?")
         self.assertEqual(len(client.calls), settings.MAX_GENERATION_RETRIES)
 
     def test_safety_context_skips_llm_and_returns_safety_question(self) -> None:
@@ -175,7 +175,7 @@ class QuestionServiceTests(unittest.TestCase):
                 result = asyncio.run(service.generate_daily_question(self._request()))
 
                 self.assertEqual(result.generation_mode, "fallback")
-                self.assertEqual(result.question, "오늘 집에 오자마자 제일 먼저 한 게 뭐야?")
+                self.assertEqual(result.question, "오늘 들었던 소리 중 기억에 남는 것이 있다면 무엇이야?")
                 self.assertEqual(len(client.calls), settings.MAX_GENERATION_RETRIES)
 
     def test_full_llm_queue_returns_fallback_without_calling_model(self) -> None:

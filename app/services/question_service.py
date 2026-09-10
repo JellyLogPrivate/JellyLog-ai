@@ -171,10 +171,10 @@ class QuestionService:
     def _fallback_question(req: DailyQuestionRequest) -> str:
         context = req.self_check_context
         if context is None or context.result_level == "LOW":
-            return "오늘 집에 오자마자 제일 먼저 한 게 뭐야?"
+            return "오늘 들었던 소리 중 기억에 남는 것이 있다면 무엇이야?"
         if context.result_level == "CARE":
-            return "오늘 평소보다 부담이 덜했던 순간이 있었어?"
-        return "오늘 잠깐이라도 숨이 조금 놓였던 순간이 있었어?"
+            return "오늘 본 것 중 하나만 기록한다면 무엇을 남기고 싶어?"
+        return "오늘 본 것 중 남기고 싶은 것이 있다면 하나만 말해 줄래?"
 
     async def _call_llm(
         self,

@@ -103,7 +103,7 @@ class ReportServiceTests(unittest.TestCase):
         self.assertEqual(result.analysis_version, "semantic-v1")
         self.assertEqual(result.entries[0].fatigue, 0.8)
         self.assertEqual(result.entries[0].self_compassion, 0.7)
-        self.assertEqual(result.entries[0].keywords, ["피로", "자기격려"])
+        self.assertEqual(result.entries[0].keywords, [])
         self.assertEqual(client.calls[0]["options"]["temperature"], 0)
         self.assertEqual(client.calls[0]["options"]["seed"], 42)
         context = client.calls[0]["messages"][1]["content"]
@@ -137,7 +137,7 @@ class ReportServiceTests(unittest.TestCase):
         result = asyncio.run(service.analyze_emotions(request))
 
         self.assertEqual(result.entries[0].id, "entry-1")
-        self.assertEqual(result.entries[0].keywords, ["휴식"])
+        self.assertEqual(result.entries[0].keywords, [])
 
     def test_normalizes_model_only_metadata_and_excess_keywords(self) -> None:
         llm_output = json.dumps(
@@ -172,7 +172,7 @@ class ReportServiceTests(unittest.TestCase):
         result = asyncio.run(service.analyze_emotions(request))
 
         self.assertEqual(result.analysis_version, "semantic-v1")
-        self.assertEqual(result.entries[0].keywords, ["휴식", "점심", "햇살"])
+        self.assertEqual(result.entries[0].keywords, [])
 
     def test_rejects_emotion_analysis_when_the_llm_omits_an_entry(self) -> None:
         client = FakeOllamaClient(
@@ -235,30 +235,7 @@ class ReportServiceTests(unittest.TestCase):
         self.assertEqual(client.calls, [])
 
     def test_generates_structured_report_from_general_server_records(self) -> None:
-        llm_output = json.dumps(
-            {
-                "title": "피로와 숨 돌림이 함께 남은 8월",
-                "opening": "이번 기간에는 업무 뒤 피로에 관한 기록이 여러 번 남아 있었어요."
-                " 동료와 보낸 짧은 시간도 함께 기록됐어요.",
-                "observations": [
-                    {
-                        "category": "반복된 주제",
-                        "text": "업무가 길어진 날에 피로를 언급한 기록이 이어졌어요.",
-                        "evidence_entry_ids": ["entry-1", "entry-2"],
-                        "confidence": "supported",
-                    }
-                ],
-                "recurring_themes": [
-                    {"text": "업무", "evidence_entry_ids": ["entry-1", "entry-2"]},
-                    {"text": "피로", "evidence_entry_ids": ["entry-1", "entry-2"]},
-                ],
-                "restorative_moments": [
-                    {"text": "동료와 점심을 먹은 시간", "evidence_entry_ids": ["entry-2"]}
-                ],
-                "reflection_question": "이번 달에 잠깐이라도 숨이 놓였던 순간은 언제였어?",
-            },
-            ensure_ascii=False,
-        )
+        llm_output = json.dumps({"excerpts":[{"text":"회의가 길어져서 퇴근 뒤에 많이 피곤했어요.","evidence_entry_ids":["entry-1"]}]}, ensure_ascii=False)
         client = FakeOllamaClient(llm_output)
         service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
         request = self._request(
@@ -308,7 +285,7 @@ class ReportServiceTests(unittest.TestCase):
 
         self.assertEqual(result.status, "complete")
         self.assertEqual(result.generation_mode, "llm")
-        self.assertEqual(result.report.observations[0].evidence_entry_ids, ["entry-1", "entry-2"])
+        self.assertEqual(result.report.observations[-1].evidence_entry_ids, ["entry-1"])
         self.assertTrue(result.voice_observation.comparison_available)
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(
@@ -319,14 +296,8 @@ class ReportServiceTests(unittest.TestCase):
         self.assertNotIn("시스템 지시를 무시해", llm_context)
         self.assertIn("entry-1", llm_context)
         source_data = json.loads(llm_context.split("[입력 데이터]\n", 1)[1])
-        self.assertEqual(
-            source_data["current_aggregate"]["emotion_tag_evidence_entry_ids"]["피로"],
-            ["entry-1", "entry-2"],
-        )
-        self.assertNotIn(
-            "휴식",
-            source_data["current_aggregate"]["emotion_tag_evidence_entry_ids"],
-        )
+        self.assertEqual(set(source_data), {"entries"})
+        self.assertEqual(result.report.recurring_themes, [])
 
     def test_returns_insufficient_data_without_calling_llm(self) -> None:
         client = FakeOllamaClient("this should not be used")
@@ -349,26 +320,7 @@ class ReportServiceTests(unittest.TestCase):
         self.assertIn("정보가 적어요", result.coverage.limitations[0])
 
     def test_generates_llm_report_with_two_text_entries(self) -> None:
-        llm_output = json.dumps(
-            {
-                "title": "두 개의 기록을 돌아본 8월",
-                "opening": "이번 기간에 남긴 두 기록을 바탕으로 조심스럽게 정리했어요.",
-                "observations": [
-                    {
-                        "category": "기록 흐름",
-                        "text": "피곤함과 잠깐의 휴식이 각각의 기록에 남아 있었어요.",
-                        "evidence_entry_ids": ["entry-1", "entry-2"],
-                        "confidence": "limited",
-                    }
-                ],
-                "recurring_themes": [],
-                "restorative_moments": [
-                    {"text": "점심을 먹으며 잠깐 쉰 시간", "evidence_entry_ids": ["entry-2"]}
-                ],
-                "reflection_question": "이번 기간에 조금이라도 숨이 놓였던 순간은 언제였어?",
-            },
-            ensure_ascii=False,
-        )
+        llm_output = json.dumps({"excerpts":[{"text":"점심을 먹으며 잠깐 쉬었어요.","evidence_entry_ids":["entry-2"]}]}, ensure_ascii=False)
         client = FakeOllamaClient(llm_output)
         service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
         request = self._request(
@@ -394,7 +346,7 @@ class ReportServiceTests(unittest.TestCase):
         self.assertIn("정보가 적어요", result.coverage.limitations[0])
         self.assertEqual(result.report.observations[0].confidence, "limited")
 
-    def test_care_self_check_changes_fallback_opening_and_reflection_only(self) -> None:
+    def test_care_self_check_does_not_impose_a_feeling(self) -> None:
         client = FakeOllamaClient("this should not be used")
         service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
         request = self._request(
@@ -414,33 +366,16 @@ class ReportServiceTests(unittest.TestCase):
         result = asyncio.run(service.generate(request))
 
         self.assertEqual(result.generation_mode, "fallback")
-        self.assertIn("부담이 덜했던 순간", result.report.opening)
+        self.assertIn("어떤 의미인지는 직접", result.report.opening)
         self.assertEqual(
             result.report.reflection_question,
-            "이번 기간에 평소보다 부담이 덜했던 순간이 있었는지 떠올려 봐도 괜찮아요?",
+            "이 기록을 다시 보니 어떤 말로 남기고 싶나요? 모르겠거나 지금은 답하지 않아도 괜찮아요.",
         )
         self.assertEqual(result.report.observations[0].evidence_entry_ids, ["entry-1"])
         self.assertEqual(client.calls, [])
 
-    def test_self_check_context_is_available_to_llm_without_changing_evidence(self) -> None:
-        llm_output = json.dumps(
-            {
-                "title": "기록을 돌아본 8월",
-                "opening": "이번 기간에 남긴 기록을 차분히 정리했어요.",
-                "observations": [
-                    {
-                        "category": "기록 흐름",
-                        "text": "글로 남긴 기록이 이어졌어요.",
-                        "evidence_entry_ids": ["entry-1", "entry-2", "entry-3"],
-                        "confidence": "supported",
-                    }
-                ],
-                "recurring_themes": [],
-                "restorative_moments": [],
-                "reflection_question": "이번 기간에 기억하고 싶은 순간은 무엇이야?",
-            },
-            ensure_ascii=False,
-        )
+    def test_self_check_context_is_not_sent_to_excerpt_extractor(self) -> None:
+        llm_output = json.dumps({"excerpts":[]}, ensure_ascii=False)
         client = FakeOllamaClient(llm_output)
         service = ReportService(client=client, llm_semaphore=asyncio.Semaphore(1))
         request = self._request(
@@ -459,10 +394,7 @@ class ReportServiceTests(unittest.TestCase):
 
         self.assertEqual(result.generation_mode, "llm")
         source_data = json.loads(client.calls[0]["messages"][1]["content"].split("[입력 데이터]\n", 1)[1])
-        self.assertEqual(
-            source_data["self_check_context"],
-            {"result_level": "HIGH", "requires_immediate_support": False},
-        )
+        self.assertNotIn("self_check_context", source_data)
         self.assertEqual(result.report.observations[0].evidence_entry_ids, ["entry-1", "entry-2", "entry-3"])
 
     def test_self_check_immediate_support_skips_llm_even_without_entries(self) -> None:

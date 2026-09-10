@@ -122,14 +122,10 @@ _CONVERSATION_REPLY_SCHEMA = {
     "required": ["reply"],
 }
 _FALLBACK_REPLIES = (
-    "말해줘서 고마워. 지금 마음에 남아 있는 부분을 조금 더 이야기해도 괜찮아.",
-    "그 이야기를 여기 남겨줘서 고마워. 지금 가장 또렷하게 남아 있는 장면을 조금 더 들려줘도 괜찮아.",
-    "오늘의 마음을 함께 남겨줘서 고마워. 그 순간에 마음속에서 가장 크게 남은 건 무엇이었어?",
-    "지금 이렇게 말해준 것만으로도 충분해. 더 말하고 싶은 부분이 있다면 천천히 이어가도 괜찮아.",
-    "여기에 남겨 준 이야기를 잘 들었어. 지금은 어떤 부분이 가장 크게 남아 있어?",
-    "말을 꺼내 준 것만으로도 고마워. 이어서 들려주고 싶은 장면이 있다면 편하게 말해도 돼.",
-    "그렇게 느낀 순간이 있었구나. 지금 그 이야기에서 더 남기고 싶은 부분이 있을까?",
-    "네 이야기를 조금 더 듣고 싶어. 지금 떠오르는 것을 천천히 이어서 말해도 괜찮아.",
+    "이야기를 남겨줘서 고마워. 지금은 여기서 마쳐도 괜찮아.",
+    "네가 남긴 말을 읽었어. 어떤 느낌인지 바로 정하지 않아도 괜찮아.",
+    "말해줘서 고마워. 더 남길지는 네가 정해도 돼.",
+    "여기에 이야기를 남겼구나. 지금은 답을 찾지 않아도 괜찮아.",
 )
 
 
@@ -170,7 +166,7 @@ class ConversationService:
                 options={
                     "temperature": 0.7,
                     "top_p": 0.9,
-                    "max_output_tokens": 768,
+                    "max_output_tokens": 1024,
                 },
                 format=_CONVERSATION_REPLY_SCHEMA,
             )
@@ -180,23 +176,34 @@ class ConversationService:
             if reply is None or self._contains_prohibited_reply(reply):
                 logger.warning("Conversation LLM attempt %d produced an unsafe or invalid reply.", attempt)
                 continue
-            if not self._is_complete_reply(reply):
-                logger.warning("Conversation LLM attempt %d produced an incomplete reply; requesting a rewrite.", attempt)
+            if not self._is_complete_reply(reply) or self._repeats_history(reply, req):
+                logger.warning("Conversation LLM attempt %d produced an incomplete or repeated reply; requesting a rewrite.", attempt)
                 reply = await self._repair_reply(req, reply, attempt, deadline)
                 if (
                     reply is None
                     or not self._is_complete_reply(reply)
                     or self._contains_prohibited_reply(reply)
+                    or self._repeats_history(reply, req)
                 ):
                     logger.warning("Conversation rewrite attempt %d produced an unsafe or invalid reply.", attempt)
                     continue
+            logger.info("Conversation generated mode=llm attempt=%d history_messages=%d", attempt, len(req.messages))
             return ConversationReplyResult(
                 reply=reply,
                 generation_mode="llm",
                 conversation_status="ongoing",
             )
 
+        logger.warning("Conversation generation exhausted its request budget or attempts.")
         return self._fallback_result(req)
+
+    @staticmethod
+    def _repeats_history(reply: str, req: ConversationReplyRequest) -> bool:
+        normalized = re.sub(r"[\W_]+", "", reply).casefold()
+        return any(
+            re.sub(r"[\W_]+", "", message.content).casefold() == normalized
+            for message in req.messages if message.role == "assistant"
+        )
 
     @staticmethod
     def _build_user_prompt(req: ConversationReplyRequest) -> str:
@@ -250,10 +257,13 @@ class ConversationService:
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_prompt},
                     ],
-                    options=options or {
-                        "temperature": 0.7,
-                        "top_p": 0.9,
-                        "max_output_tokens": 768,
+                    options={
+                        "thinking_budget": 0,
+                        **(options or {
+                            "temperature": 0.7,
+                            "top_p": 0.9,
+                            "max_output_tokens": 768,
+                        }),
                     },
                     format=format,
                 ),
@@ -280,7 +290,9 @@ class ConversationService:
             {
                 "daily_question": req.daily_question,
                 "user_message": req.user_message,
+                "messages": [message.model_dump() for message in req.messages],
                 "candidate_reply": candidate_reply,
+                "rewrite_instruction": "이전 AI 답변을 반복하지 말고 이번 사용자 메시지에 직접 답하세요. 감정을 추측하지 말고 완결된 문장으로 작성하세요.",
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -293,7 +305,7 @@ class ConversationService:
             options={
                 "temperature": 0.7,
                 "top_p": 0.9,
-                "max_output_tokens": 256,
+                "max_output_tokens": 768,
             },
             operation="Conversation reply rewrite",
         )
