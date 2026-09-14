@@ -94,7 +94,8 @@ async def analyze_voice(
             detail=f"음성 파일은 최대 {settings.MAX_AUDIO_UPLOAD_BYTES // (1024 * 1024)}MB까지 업로드할 수 있습니다.",
         )
     if not content:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="빈 음성 파일입니다.")
+        logger.warning("Voice upload rejected request_id=%s reason=AUDIO_EMPTY", request.state.request_id)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="빈 음성 파일입니다.", headers={"X-Voice-Error-Code": "AUDIO_EMPTY"})
 
     semaphore: asyncio.Semaphore = request.app.state.voice_analysis_semaphore
     try:
@@ -137,7 +138,11 @@ async def analyze_voice(
             release_in_finally = False
         raise
     except VoiceAnalysisError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        logger.warning(
+            "Voice analysis rejected request_id=%s status=%s reason=%s",
+            request.state.request_id, exc.status_code, exc.error_code,
+        )
+        raise HTTPException(status_code=exc.status_code, detail=str(exc), headers={"X-Voice-Error-Code": exc.error_code}) from exc
     except Exception as exc:
         logger.exception("Voice analysis failed unexpectedly.")
         raise HTTPException(

@@ -15,9 +15,10 @@ logger = logging.getLogger(__name__)
 
 
 class VoiceAnalysisError(Exception):
-    def __init__(self, message: str, status_code: int = 422):
+    def __init__(self, message: str, status_code: int = 422, error_code: str = "VOICE_ANALYSIS_FAILED"):
         super().__init__(message)
         self.status_code = status_code
+        self.error_code = error_code
 
 
 class VoiceAnalysisService:
@@ -71,7 +72,7 @@ class VoiceAnalysisService:
                 status_code=413,
             )
         if duration < 0.3:
-            raise VoiceAnalysisError("0.3초 이상의 음성을 녹음해 주세요.")
+            raise VoiceAnalysisError("0.3초 이상의 음성을 녹음해 주세요.", error_code="AUDIO_TOO_SHORT")
 
         frame_size = max(1, int(self._sample_rate_hz * self.FRAME_SECONDS))
         frame_ranges = [
@@ -214,12 +215,12 @@ class VoiceAnalysisService:
 
         if completed.returncode != 0 or not completed.stdout:
             logger.info("Audio decoding rejected (ffmpeg exit=%s)", completed.returncode)
-            raise VoiceAnalysisError("지원하지 않거나 손상된 음성 파일입니다.")
+            raise VoiceAnalysisError("지원하지 않거나 손상된 음성 파일입니다.", error_code="AUDIO_DECODE_FAILED")
         if len(completed.stdout) > self._max_pcm_bytes:
             logger.warning("Audio decoding exceeded the configured PCM byte budget.")
             raise VoiceAnalysisError("음성 파일이 분석 가능한 길이를 초과했습니다.", status_code=413)
         if len(completed.stdout) % 2:
-            raise VoiceAnalysisError("음성 파일을 정상적으로 변환하지 못했습니다.")
+            raise VoiceAnalysisError("음성 파일을 정상적으로 변환하지 못했습니다.", error_code="AUDIO_DECODE_FAILED")
 
         pcm_samples = array("h")
         pcm_samples.frombytes(completed.stdout)

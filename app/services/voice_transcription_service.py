@@ -24,7 +24,7 @@ class VoiceTranscriptionService:
 
     async def complete(self, data: VoiceAnalysisData, wav: bytes) -> VoiceAnalysisData:
         if data.metrics.speech_duration_seconds < 0.5:
-            raise VoiceAnalysisError("말소리를 충분히 확인하지 못했습니다. 다시 녹음해 주세요.")
+            raise VoiceAnalysisError("말소리를 충분히 확인하지 못했습니다. 다시 녹음해 주세요.", error_code="NO_SPEECH_DETECTED")
         if len(wav) > 14 * 1024 * 1024:
             raise VoiceAnalysisError("전사 가능한 크기를 초과했습니다. 더 짧게 녹음해 주세요.", 413)
         try:
@@ -38,7 +38,7 @@ class VoiceTranscriptionService:
             logger.warning("Voice transcription failed type=%s status=%s", type(exc).__name__, getattr(exc, "code", None))
             raise VoiceAnalysisError("음성을 전사하지 못했습니다. 잠시 후 다시 시도해 주세요.", 502) from exc
         if not text:
-            raise VoiceAnalysisError("인식할 수 있는 말소리가 없습니다. 다시 녹음해 주세요.")
+            raise VoiceAnalysisError("인식할 수 있는 말소리가 없습니다. 다시 녹음해 주세요.", error_code="TRANSCRIPT_EMPTY")
         rate, overall_rate = transcript_rates(text, data.metrics.speech_duration_seconds, data.metrics.duration_seconds)
         notes = list(data.quality_notes)
         if rate is None:

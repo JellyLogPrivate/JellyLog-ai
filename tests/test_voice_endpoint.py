@@ -88,6 +88,26 @@ class VoiceEndpointTests(unittest.TestCase):
                 'audio': ('answer.wav', self._wav_bytes(0), 'audio/wav'),
             }, data={'transcript': '조작된 전사문'})
         self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.headers['X-Voice-Error-Code'], 'NO_SPEECH_DETECTED')
+        self.assertTrue(response.headers['X-Request-Id'])
+        self.transcribe.assert_not_called()
+
+    def test_empty_transcript_returns_a_specific_reason(self):
+        self.transcribe.return_value = '{"transcript":""}'
+        with TestClient(app) as client:
+            response = client.post('/api/v1/voice/analyze', files={
+                'audio': ('answer.wav', self._wav_bytes(), 'audio/wav'),
+            })
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.headers['X-Voice-Error-Code'], 'TRANSCRIPT_EMPTY')
+
+    def test_corrupt_audio_is_distinct_from_unrecognized_speech(self):
+        with TestClient(app) as client:
+            response = client.post('/api/v1/voice/analyze', files={
+                'audio': ('answer.wav', b'RIFF0000WAVEinvalid', 'audio/wav'),
+            })
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.headers['X-Voice-Error-Code'], 'AUDIO_DECODE_FAILED')
         self.transcribe.assert_not_called()
 
     def test_transcription_timeout_releases_capacity(self):
