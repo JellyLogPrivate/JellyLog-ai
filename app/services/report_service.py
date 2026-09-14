@@ -527,9 +527,12 @@ class ReportService:
         )
 
         baseline = req.comparison.voice_baseline if req.comparison else None
+        versions = {voice.analysis_version for voice in usable_voice}
+        compatible_version = baseline is not None and versions == {baseline.analysis_version}
         comparison_available = bool(
             len(usable_voice) >= 3
             and baseline is not None
+            and compatible_version
             and baseline.good_sample_count >= 3
             and (
                 (metrics.median_silence_ratio is not None and baseline.median_silence_ratio is not None)
@@ -545,8 +548,12 @@ class ReportService:
         )
 
         limitations = [
-            "음성 지표는 녹음 환경과 개인차의 영향을 받으며, 감정이나 건강 상태를 판단하는 근거가 아닙니다."
+            "음성 지표는 녹음 환경과 개인차의 영향을 받으며, 감정이나 건강 상태를 판단하는 근거가 아닙니다.",
+            "각 기간 3건은 표시를 위한 최소 개수일 뿐, 임상 기준이나 통계적 유의성 기준이 아닙니다. 같은 사람의 비슷한 과제·기기·환경인지 확인해야 합니다.",
+            "기존 속도 필드는 전체 말하기 속도가 아닌 전사 어절 수/발화 추정 시간이며, 긴 쉼 횟수는 녹음 길이의 영향을 받습니다.",
         ]
+        if baseline is not None and usable_voice and not compatible_version:
+            limitations.append("이전 기간과 분석 버전이 다르거나 확인되지 않아 기간 간 비교를 제공하지 않습니다.")
         if not usable_voice:
             summary = "이번 기간에는 비교에 사용할 만큼 선명한 음성 기록이 없어요."
         elif len(usable_voice) < 3:
@@ -585,7 +592,7 @@ class ReportService:
         comparisons: list[str] = []
         if metrics.median_silence_ratio is not None and baseline.median_silence_ratio is not None:
             comparisons.append(
-                "발화 사이 무음 비율 중앙값은 "
+                "녹음 시작·끝을 포함한 비발화 추정 비율 중앙값은 "
                 f"이번 기간 {metrics.median_silence_ratio * 100:.0f}%, "
                 f"이전 기간 {baseline.median_silence_ratio * 100:.0f}%였어요"
             )
@@ -594,7 +601,7 @@ class ReportService:
             and baseline.median_speaking_rate_words_per_second is not None
         ):
             comparisons.append(
-                "전사문 기준 말하기 속도 중앙값은 "
+                "쉼을 제외한 발화 추정 시간 기준 어절 속도 중앙값은 "
                 f"이번 기간 {metrics.median_speaking_rate_words_per_second:.2f}어절/초, "
                 f"이전 기간 {baseline.median_speaking_rate_words_per_second:.2f}어절/초였어요"
             )

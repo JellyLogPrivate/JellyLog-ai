@@ -9,6 +9,7 @@ from array import array
 from collections.abc import Sequence
 
 from app.schemas.voice_schema import VoiceAnalysisData, VoiceMetrics
+from app.services.voice_methodology import ANALYSIS_VERSION, MAX_TRANSCRIPT_TOKENS_PER_SECOND, methodology, transcript_rates
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +26,7 @@ class VoiceAnalysisService:
     LONG_PAUSE_SECONDS = 0.6
     MIN_PITCH_HZ = 75
     MAX_PITCH_HZ = 350
-    MAX_SPEAKING_RATE_WORDS_PER_SECOND = 10.0
+    MAX_SPEAKING_RATE_WORDS_PER_SECOND = MAX_TRANSCRIPT_TOKENS_PER_SECOND
 
     def __init__(
         self,
@@ -78,7 +79,7 @@ class VoiceAnalysisService:
             for start in range(0, len(pcm_samples), frame_size)
         ]
         dbfs_values = [self._dbfs(pcm_samples[start:end]) for start, end in frame_ranges]
-        speech_flags, _ = self._speech_flags(dbfs_values)
+        speech_flags, speech_threshold = self._speech_flags(dbfs_values)
         speech_dbfs = [value for value, is_speech in zip(dbfs_values, speech_flags) if is_speech]
         non_speech_dbfs = [value for value, is_speech in zip(dbfs_values, speech_flags) if not is_speech]
         speech_duration = sum(
@@ -119,22 +120,11 @@ class VoiceAnalysisService:
         )
         if speech_duration >= 0.5 and not pitch_values:
             notes.append("피치를 추정할 만큼 선명한 발화 구간이 부족합니다.")
-        elif pitch_range is not None and pitch_range < 5:
-            notes.append(
-                "피치 변화가 매우 적어 단일 음색일 수 있습니다. 사람 발화 여부가 확실하지 않아 비교 지표에서 제외했어요."
-            )
 
         cleaned_transcript = (transcript or "").strip()
-        speaking_rate = None
-        if cleaned_transcript and speech_duration >= 0.5:
-            eojeol_count = len(cleaned_transcript.split())
-            calculated_rate = eojeol_count / speech_duration if eojeol_count else 0.0
-            if calculated_rate > self.MAX_SPEAKING_RATE_WORDS_PER_SECOND:
-                notes.append(
-                    "전사문 길이와 발화 길이가 크게 달라 말하기 속도 지표는 이번 분석에서 제외했어요."
-                )
-            else:
-                speaking_rate = round(calculated_rate, 2)
+        speaking_rate, overall_rate = transcript_rates(cleaned_transcript, speech_duration, duration)
+        if cleaned_transcript and speech_duration >= 0.5 and speaking_rate is None:
+            notes.append("전사문 길이와 발화 길이가 크게 달라 말하기 속도 지표는 이번 분석에서 제외했어요.")
 
         quality = "insufficient" if speech_duration < 0.5 else ("low" if notes else "good")
         metrics = VoiceMetrics(
@@ -148,10 +138,28 @@ class VoiceAnalysisService:
             signal_to_noise_db=signal_to_noise,
             clipping_ratio=round(clipping_ratio, 4),
             speaking_rate_words_per_second=speaking_rate,
+            articulation_rate_eojeol_per_second=speaking_rate,
+            speaking_rate_eojeol_per_second=overall_rate,
             pitch_median_hz=pitch_median,
             pitch_range_hz=pitch_range,
         )
         return VoiceAnalysisData(
+            analysis_version=ANALYSIS_VERSION,
+            methodology=methodology({
+                "frame_seconds": self.FRAME_SECONDS,
+                "long_pause_seconds": self.LONG_PAUSE_SECONDS,
+                "pitch_min_hz": self.MIN_PITCH_HZ,
+                "pitch_max_hz": self.MAX_PITCH_HZ,
+                "pitch_max_sampled_frames": 120,
+                "speech_energy_threshold_dbfs": speech_threshold,
+                "minimum_speech_seconds": 0.5,
+                "good_quality_minimum_speech_seconds": 1.0,
+                "low_energy_contrast_db": 8,
+                "low_recording_level_dbfs": -50,
+                "clipping_sample_threshold": 32440,
+                "clipping_ratio_warning": 0.01,
+                "maximum_transcript_tokens_per_second": self.MAX_SPEAKING_RATE_WORDS_PER_SECOND,
+            }),
             format=source_format,
             sample_rate_hz=self._sample_rate_hz,
             quality=quality,

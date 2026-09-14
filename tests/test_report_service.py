@@ -234,6 +234,28 @@ class ReportServiceTests(unittest.TestCase):
         self.assertEqual(result.entries, [])
         self.assertEqual(client.calls, [])
 
+    def test_voice_comparison_requires_matching_analysis_versions(self) -> None:
+        service = ReportService(client=FakeOllamaClient("{}"), llm_semaphore=asyncio.Semaphore(1))
+        entries = [
+            {"id": f"voice-{index}", "date": "2026-08-03", "text": "합성 테스트",
+             "voice_analysis": {**self._voice_analysis(), "analysis_version": "descriptive-acoustics-v2"}}
+            for index in range(3)
+        ]
+        comparison = {
+            "period_label": "이전 기간", "entry_count": 3, "days_with_entries": 3,
+            "voice_baseline": {"good_sample_count": 3, "median_silence_ratio": 0.3},
+        }
+        result = service._build_voice_observation(self._request(entries, comparison))
+        self.assertFalse(result.comparison_available)
+        self.assertTrue(any("버전" in item for item in result.limitations))
+        comparison["voice_baseline"]["analysis_version"] = "descriptive-acoustics-v2"
+        result = service._build_voice_observation(self._request(entries, comparison))
+        self.assertTrue(result.comparison_available)
+        self.assertIn("시작·끝", result.summary)
+        entries[0]["voice_analysis"]["analysis_version"] = "legacy-v1"
+        result = service._build_voice_observation(self._request(entries, comparison))
+        self.assertFalse(result.comparison_available)
+
     def test_generates_structured_report_from_general_server_records(self) -> None:
         llm_output = json.dumps({"excerpts":[{"text":"회의가 길어져서 퇴근 뒤에 많이 피곤했어요.","evidence_entry_ids":["entry-1"]}]}, ensure_ascii=False)
         client = FakeOllamaClient(llm_output)

@@ -74,6 +74,7 @@ class ReportSelfCheckContext(ReportSchema):
 
 class VoiceBaseline(ReportSchema):
 
+    analysis_version: str = Field(default="legacy-v1", min_length=1, max_length=64, description="이전 기간의 음성 분석 버전. 신규 분석과 비교하려면 동일 버전임을 명시해야 함")
     good_sample_count: int = Field(ge=0, le=60)
     median_silence_ratio: float | None = Field(default=None, ge=0, le=1)
     median_speaking_rate_words_per_second: float | None = Field(default=None, ge=0, le=10)

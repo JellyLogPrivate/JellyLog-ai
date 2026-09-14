@@ -1,5 +1,9 @@
 # 음성 분석 API
 
+논문별 적용 범위·산식·품질 기준·검증 한계는 [음성 분석 근거](voice-analysis-evidence.md)에 정리함. 현재는 연구 참고형 기술적 관찰 도구이며 임상 검증된 상태 판별기가 아님.
+
+신규 응답에는 `analysis_version: descriptive-acoustics-v2`와 `methodology`(참고 문헌·계산 설정·한계)가 추가됨. `metrics.articulation_rate_eojeol_per_second`는 발화 추정 시간 기준, `metrics.speaking_rate_eojeol_per_second`는 쉼을 포함한 전체 녹음 기준 어절 속도임. 아래는 기존 필드 중심 응답 예시이며 신규 필드 전체 형식은 `/openapi.json`에서 확인 가능함.
+
 ## 요청
 
 ```http

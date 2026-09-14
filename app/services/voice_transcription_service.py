@@ -7,6 +7,7 @@ from app.clients.gemini_client import GeminiAsyncClient
 from app.core.config import settings
 from app.schemas.voice_schema import VoiceAnalysisData
 from app.services.voice_analysis_service import VoiceAnalysisError
+from app.services.voice_methodology import transcript_rates
 
 logger = logging.getLogger(__name__)
 
@@ -38,13 +39,15 @@ class VoiceTranscriptionService:
             raise VoiceAnalysisError("음성을 전사하지 못했습니다. 잠시 후 다시 시도해 주세요.", 502) from exc
         if not text:
             raise VoiceAnalysisError("인식할 수 있는 말소리가 없습니다. 다시 녹음해 주세요.")
-        rate = len(text.split()) / data.metrics.speech_duration_seconds
+        rate, overall_rate = transcript_rates(text, data.metrics.speech_duration_seconds, data.metrics.duration_seconds)
         notes = list(data.quality_notes)
-        if rate > 10:
+        if rate is None:
             notes.append("전사문과 발화 추정 길이가 크게 달라 말하기 속도는 제외했어요.")
         payload = data.model_dump()
         payload.update(transcript=text, transcript_source="server", quality_notes=notes[:10])
         if notes and data.quality == "good":
             payload["quality"] = "low"
-        payload["metrics"]["speaking_rate_words_per_second"] = round(rate, 2) if rate <= 10 else None
+        payload["metrics"]["speaking_rate_words_per_second"] = rate
+        payload["metrics"]["articulation_rate_eojeol_per_second"] = rate
+        payload["metrics"]["speaking_rate_eojeol_per_second"] = overall_rate
         return VoiceAnalysisData.model_validate(payload)
