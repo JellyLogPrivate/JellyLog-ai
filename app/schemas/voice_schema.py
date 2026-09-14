@@ -13,18 +13,24 @@ class VoiceSchema(BaseModel):
 class VoiceMetrics(VoiceSchema):
     duration_seconds: FiniteFloat = Field(gt=0, le=600, description="전체 녹음 길이(초)")
     speech_duration_seconds: FiniteFloat = Field(ge=0, le=600, description="에너지 기반으로 발화로 추정된 구간 길이(초)")
-    silence_ratio: FiniteFloat = Field(ge=0, le=1, description="전체 길이 중 무음/비발화 구간 비율")
+    silence_ratio: FiniteFloat = Field(ge=0, le=1, description="녹음 시작·끝을 포함한 전체 길이 중 에너지 기반 비발화 추정 비율. 실제 침묵 비율과 다를 수 있음")
     long_pause_count: int = Field(ge=0, le=10_000, description="발화 사이 0.6초 이상 쉰 구간 수")
     long_pause_duration_seconds: FiniteFloat = Field(ge=0, le=600, description="긴 쉼 구간의 합계(초)")
-    average_loudness_dbfs: FiniteFloat | None = Field(default=None, ge=-96, le=0, description="발화 구간 평균 크기(dBFS)")
+    average_loudness_dbfs: FiniteFloat | None = Field(default=None, ge=-96, le=0, description="발화 추정 프레임 RMS dBFS의 산술 평균. 보정된 음압(SPL)이나 지각 음량이 아님")
     noise_floor_dbfs: FiniteFloat | None = Field(default=None, ge=-96, le=0, description="비발화 구간 평균 크기(dBFS)")
-    signal_to_noise_db: FiniteFloat | None = Field(default=None, ge=-96, le=120, description="발화와 배경 소리의 평균 차이(dB)")
+    signal_to_noise_db: FiniteFloat | None = Field(default=None, ge=-96, le=120, description="발화/비발화 추정 프레임 평균 dBFS 차이. 깨끗한 음성과 잡음을 분리한 SNR 측정값이 아닌 대리지표")
     clipping_ratio: FiniteFloat = Field(ge=0, le=1, description="과도한 음량으로 잘렸을 수 있는 샘플 비율")
     speaking_rate_words_per_second: FiniteFloat | None = Field(
         default=None,
         ge=0,
         le=10,
-        description="전사문 기준 초당 어절 수. 발화 추정 길이가 짧거나 속도가 비현실적이면 null",
+        description="기존 호환 필드: 공백 단위 전사 토큰 수 / 발화 추정 초. 한국어에서 어절 기반 조음 속도 대리지표이며 음절/초나 전체 녹음 기준 속도가 아님",
+    )
+    articulation_rate_eojeol_per_second: FiniteFloat | None = Field(
+        default=None, ge=0, le=10, description="전사 공백 단위 토큰 수 / 에너지 기반 발화 추정 초. 한국어 어절 기반 대리지표",
+    )
+    speaking_rate_eojeol_per_second: FiniteFloat | None = Field(
+        default=None, ge=0, le=10, description="전사 공백 단위 토큰 수 / 전체 녹음 초(시작·끝과 중간 쉼 포함). 비한국어는 어절로 해석하지 않음",
     )
     pitch_median_hz: FiniteFloat | None = Field(
         default=None,
@@ -51,10 +57,28 @@ class VoiceMetrics(VoiceSchema):
         return self
 
 
+class VoiceReference(VoiceSchema):
+    id: str
+    title: str
+    url: str
+    application: str
+
+
+class VoiceMethodology(VoiceSchema):
+    feature_set: Literal["jellylog-custom-acoustics"] = "jellylog-custom-acoustics"
+    clinical_validation: Literal["not_validated"] = "not_validated"
+    interpretation_scope: Literal["descriptive_only"] = "descriptive_only"
+    parameters: dict[str, FiniteFloat]
+    references: list[VoiceReference]
+    limitations: list[str]
+
+
 class VoiceAnalysisData(VoiceSchema):
+    analysis_version: str = Field(default="legacy-v1", min_length=1, max_length=64, description="측정·품질 정책 버전. 버전이 없는 과거 기록을 신규 분석으로 간주하지 않음")
+    methodology: VoiceMethodology | None = Field(default=None, description="신규 분석의 참고 근거와 구현 한계. 과거 기록은 null")
     format: str = Field(min_length=1, max_length=12, pattern=r"^[a-z0-9]+$", description="업로드된 원본 음성 형식")
     sample_rate_hz: int = Field(ge=8_000, le=48_000, description="분석에 사용한 정규화 샘플레이트")
-    quality: Literal["good", "low", "insufficient"]
+    quality: Literal["good", "low", "insufficient"] = Field(description="기술적 품질 휴리스틱. good도 사람 발화 확인·임상적 신뢰도·정상 상태를 의미하지 않음")
     quality_notes: list[str] = Field(default_factory=list, max_length=10)
     transcript_source: Literal["server", "client", "not_provided"] = Field(
         description="전사문 출처. 음성 분석 API는 server를 반환함. client/not_provided는 기존 기록 호환용임",

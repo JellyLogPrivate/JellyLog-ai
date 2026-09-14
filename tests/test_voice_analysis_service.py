@@ -107,11 +107,27 @@ class VoiceAnalysisServiceTests(unittest.TestCase):
         self.assertEqual(result.quality, "low")
         self.assertTrue(any("말하기 속도" in note for note in result.quality_notes))
 
-    def test_marks_a_nearly_constant_tone_as_low_quality(self) -> None:
+    def test_flat_pitch_alone_does_not_prove_invalid_speech(self) -> None:
         result = self.service.analyze(
             self._wav_bytes(self._tone(180, 2)),
             source_format="wav",
         )
 
-        self.assertEqual(result.quality, "low")
-        self.assertTrue(any("단일 음색" in note for note in result.quality_notes))
+        self.assertEqual(result.quality, "good")
+        self.assertFalse(any("단일 음색" in note for note in result.quality_notes))
+        self.assertEqual(result.methodology.clinical_validation, "not_validated")
+
+    def test_evidence_and_parameters_are_attached_to_measurements(self) -> None:
+        result = self.service.analyze(self._wav_bytes(self._tone(180, 2)), "wav")
+        self.assertEqual(result.analysis_version, "descriptive-acoustics-v2")
+        self.assertEqual(result.methodology.interpretation_scope, "descriptive_only")
+        self.assertEqual(result.methodology.parameters["long_pause_seconds"], self.service.LONG_PAUSE_SECONDS)
+        self.assertEqual(len(result.methodology.references), 3)
+        self.assertTrue(all(ref.url.startswith("https://") for ref in result.methodology.references))
+
+    def test_overall_rate_includes_pauses_while_legacy_rate_excludes_them(self) -> None:
+        samples = self._tone(180, 1) + [0] * self.SAMPLE_RATE + self._tone(210, 1)
+        result = self.service.analyze(self._wav_bytes(samples), "wav", "하나 둘 셋 넷 다섯 여섯")
+        self.assertEqual(result.metrics.speaking_rate_eojeol_per_second, 2.0)
+        self.assertGreater(result.metrics.articulation_rate_eojeol_per_second, 2.0)
+        self.assertEqual(result.metrics.speaking_rate_words_per_second, result.metrics.articulation_rate_eojeol_per_second)

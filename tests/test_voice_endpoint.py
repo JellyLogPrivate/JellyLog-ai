@@ -46,6 +46,10 @@ class VoiceEndpointTests(unittest.TestCase):
         data = response.json()["data"]
         self.assertEqual(data["format"], "wav")
         self.assertEqual(data["transcript_source"], "server")
+        self.assertEqual(data["analysis_version"], "descriptive-acoustics-v2")
+        self.assertEqual(data["methodology"]["clinical_validation"], "not_validated")
+        self.assertEqual(data["metrics"]["articulation_rate_eojeol_per_second"], data["metrics"]["speaking_rate_words_per_second"])
+        self.assertIsNotNone(data["metrics"]["speaking_rate_eojeol_per_second"])
         self.assertEqual(data["transcript"], "오늘 점심은 맛있게 먹었어요")
         self.assertIsNotNone(data["metrics"]["speaking_rate_words_per_second"])
         self.assertTrue(self.transcribe.call_args.kwargs['audio'].startswith(b'RIFF'))
