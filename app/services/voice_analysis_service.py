@@ -1,10 +1,12 @@
 import logging
 import io
+import os
 import wave
 import math
 import statistics
 import subprocess
 import sys
+import tempfile
 from array import array
 from collections.abc import Sequence
 
@@ -15,9 +17,10 @@ logger = logging.getLogger(__name__)
 
 
 class VoiceAnalysisError(Exception):
-    def __init__(self, message: str, status_code: int = 422):
+    def __init__(self, message: str, status_code: int = 422, error_code: str = "VOICE_ANALYSIS_FAILED"):
         super().__init__(message)
         self.status_code = status_code
+        self.error_code = error_code
 
 
 class VoiceAnalysisService:
@@ -71,7 +74,7 @@ class VoiceAnalysisService:
                 status_code=413,
             )
         if duration < 0.3:
-            raise VoiceAnalysisError("0.3초 이상의 음성을 녹음해 주세요.")
+            raise VoiceAnalysisError("0.3초 이상의 음성을 녹음해 주세요.", error_code="AUDIO_TOO_SHORT")
 
         frame_size = max(1, int(self._sample_rate_hz * self.FRAME_SECONDS))
         frame_ranges = [
@@ -101,7 +104,7 @@ class VoiceAnalysisService:
 
         notes: list[str] = []
         if speech_duration < 0.5:
-            notes.append("발화 구간이 충분히 확인되지 않았습니다. 1초 이상 또렷하게 말한 뒤 다시 녹음해 주세요.")
+            notes.append("음량 기반 발화 구간 추정이 충분하지 않아 음향 비교 지표로 사용하지 않습니다. 음성 전사 가능 여부와는 별개입니다.")
         elif speech_duration < 1.0:
             notes.append("발화 구간이 1초보다 짧아 일부 지표의 신뢰도가 낮습니다.")
         if signal_to_noise is not None and signal_to_noise < 8:
@@ -177,9 +180,11 @@ class VoiceAnalysisService:
             "error",
             "-nostdin",
             "-protocol_whitelist",
-            "pipe",
+            "cache,pipe",
+            "-read_ahead_limit",
+            str(len(content)),
             "-i",
-            "pipe:0",
+            "cache:pipe:0",
             "-map",
             "0:a:0?",
             "-vn",
@@ -194,14 +199,16 @@ class VoiceAnalysisService:
             "pipe:1",
         ]
         try:
-            completed = subprocess.run(
-                command,
-                input=content,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=self._decode_timeout_seconds,
-            )
+            with tempfile.TemporaryDirectory(prefix="jellylog-decode-") as cache_directory:
+                completed = subprocess.run(
+                    command,
+                    input=content,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    timeout=self._decode_timeout_seconds,
+                    env={**os.environ, "TMPDIR": cache_directory},
+                )
         except FileNotFoundError as exc:
             logger.error("FFmpeg binary not found: %s", self._ffmpeg_binary)
             raise VoiceAnalysisError("음성 분석 서버에 FFmpeg가 설치되어 있지 않습니다.", status_code=503) from exc
@@ -214,12 +221,12 @@ class VoiceAnalysisService:
 
         if completed.returncode != 0 or not completed.stdout:
             logger.info("Audio decoding rejected (ffmpeg exit=%s)", completed.returncode)
-            raise VoiceAnalysisError("지원하지 않거나 손상된 음성 파일입니다.")
+            raise VoiceAnalysisError("지원하지 않거나 손상된 음성 파일입니다.", error_code="AUDIO_DECODE_FAILED")
         if len(completed.stdout) > self._max_pcm_bytes:
             logger.warning("Audio decoding exceeded the configured PCM byte budget.")
             raise VoiceAnalysisError("음성 파일이 분석 가능한 길이를 초과했습니다.", status_code=413)
         if len(completed.stdout) % 2:
-            raise VoiceAnalysisError("음성 파일을 정상적으로 변환하지 못했습니다.")
+            raise VoiceAnalysisError("음성 파일을 정상적으로 변환하지 못했습니다.", error_code="AUDIO_DECODE_FAILED")
 
         pcm_samples = array("h")
         pcm_samples.frombytes(completed.stdout)
