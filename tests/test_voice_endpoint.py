@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.core.config import settings
+from audio_fixtures import make_m4a_recording
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is required for voice endpoint tests")
@@ -82,6 +83,22 @@ class VoiceEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()['data']['transcript_source'], 'server')
 
+    def test_mobile_m4a_upload_decodes_and_transcribes_without_client_text(self):
+        content = make_m4a_recording()
+        with TestClient(app) as client:
+            response = client.post('/api/v1/voice/analyze', files={
+                'audio': ('recording.m4a', content, 'audio/mp4'),
+            })
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()['data']
+        self.assertEqual(data['transcript_source'], 'server')
+        self.assertAlmostEqual(data['metrics']['duration_seconds'], 20, delta=0.1)
+        wav = self.transcribe.call_args.kwargs['audio']
+        with wave.open(io.BytesIO(wav), 'rb') as decoded:
+            self.assertEqual(decoded.getframerate(), 16000)
+            self.assertEqual(decoded.getnchannels(), 1)
+            self.assertAlmostEqual(decoded.getnframes() / 16000, 20, delta=0.1)
+
     def test_silence_does_not_call_transcription(self):
         with TestClient(app) as client:
             response = client.post('/api/v1/voice/analyze', files={
@@ -91,6 +108,29 @@ class VoiceEndpointTests(unittest.TestCase):
         self.assertEqual(response.headers['X-Voice-Error-Code'], 'NO_SPEECH_DETECTED')
         self.assertTrue(response.headers['X-Request-Id'])
         self.transcribe.assert_not_called()
+
+    def test_quiet_wav_attempts_transcription_without_promoting_acoustic_quality(self):
+        with TestClient(app) as client:
+            response = client.post('/api/v1/voice/analyze', files={
+                'audio': ('quiet.wav', self._wav_bytes(40), 'audio/wav'),
+            })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.transcribe.assert_awaited_once()
+        data = response.json()['data']
+        self.assertEqual(data['transcript_source'], 'server')
+        self.assertEqual(data['quality'], 'insufficient')
+        self.assertEqual(data['metrics']['speech_duration_seconds'], 0)
+        self.assertIsNone(data['metrics']['speaking_rate_words_per_second'])
+
+    def test_quiet_wav_with_no_recognized_words_is_still_rejected(self):
+        self.transcribe.return_value = '{"transcript":""}'
+        with TestClient(app) as client:
+            response = client.post('/api/v1/voice/analyze', files={
+                'audio': ('quiet.wav', self._wav_bytes(40), 'audio/wav'),
+            })
+        self.transcribe.assert_awaited_once()
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.headers['X-Voice-Error-Code'], 'TRANSCRIPT_EMPTY')
 
     def test_empty_transcript_returns_a_specific_reason(self):
         self.transcribe.return_value = '{"transcript":""}'

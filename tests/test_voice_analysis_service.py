@@ -1,11 +1,14 @@
 import io
 import math
+from pathlib import Path
 import shutil
 import subprocess
 import unittest
 import wave
+from unittest.mock import patch
 
 from app.services.voice_analysis_service import VoiceAnalysisError, VoiceAnalysisService
+from audio_fixtures import make_m4a_recording
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is required for voice-analysis tests")
@@ -81,6 +84,54 @@ class VoiceAnalysisServiceTests(unittest.TestCase):
         self.assertEqual(result.format, "mp3")
         self.assertEqual(result.sample_rate_hz, self.SAMPLE_RATE)
         self.assertGreater(result.metrics.speech_duration_seconds, 0.5)
+
+    def test_accepts_mobile_m4a_with_metadata_after_audio(self) -> None:
+        content = make_m4a_recording()
+        self.assertGreater(len(content), 65_536)
+        self.assertGreater(content.index(b"moov"), content.index(b"mdat"))
+        service = VoiceAnalysisService(30, self.SAMPLE_RATE, "ffmpeg", 10)
+        result, wav = service.analyze_with_wav(content, "m4a")
+        self.assertAlmostEqual(result.metrics.duration_seconds, 20, delta=0.1)
+        self.assertGreater(result.metrics.speech_duration_seconds, 19)
+        self.assertTrue(wav.startswith(b"RIFF"))
+
+    def test_accepts_faststart_m4a_too(self) -> None:
+        content = make_m4a_recording(faststart=True)
+        self.assertLess(content.index(b"moov"), content.index(b"mdat"))
+        service = VoiceAnalysisService(30, self.SAMPLE_RATE, "ffmpeg", 10)
+        result = service.analyze(content, "m4a")
+        self.assertAlmostEqual(result.metrics.duration_seconds, 20, delta=0.1)
+
+    def test_decode_cache_is_removed_on_success_and_rejection(self) -> None:
+        real_run = subprocess.run
+        directories = []
+
+        def decode(command, **kwargs):
+            directories.append(kwargs["env"]["TMPDIR"])
+            self.assertTrue(Path(directories[-1]).is_dir())
+            self.assertEqual(command[command.index("-protocol_whitelist") + 1], "cache,pipe")
+            self.assertEqual(int(command[command.index("-read_ahead_limit") + 1]), len(kwargs["input"]))
+            return real_run(command, **kwargs)
+
+        with patch("app.services.voice_analysis_service.subprocess.run", side_effect=decode):
+            self.service.analyze(self._wav_bytes(self._tone(180, 1)), "wav")
+            with self.assertRaises(VoiceAnalysisError):
+                self.service.analyze(b"invalid audio", "m4a")
+        self.assertEqual(len(directories), 2)
+        self.assertTrue(all(not Path(path).exists() for path in directories))
+
+    def test_decode_cache_is_removed_on_timeout(self) -> None:
+        directories = []
+
+        def timeout(command, **kwargs):
+            directories.append(kwargs["env"]["TMPDIR"])
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+        with patch("app.services.voice_analysis_service.subprocess.run", side_effect=timeout):
+            with self.assertRaises(VoiceAnalysisError) as raised:
+                self.service.analyze(b"synthetic input", "m4a")
+        self.assertEqual(raised.exception.status_code, 408)
+        self.assertTrue(all(not Path(path).exists() for path in directories))
 
     def test_rejects_audio_longer_than_configured_limit(self) -> None:
         content = self._wav_bytes(self._tone(180, 6))

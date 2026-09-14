@@ -1,10 +1,12 @@
 import logging
 import io
+import os
 import wave
 import math
 import statistics
 import subprocess
 import sys
+import tempfile
 from array import array
 from collections.abc import Sequence
 
@@ -102,7 +104,7 @@ class VoiceAnalysisService:
 
         notes: list[str] = []
         if speech_duration < 0.5:
-            notes.append("발화 구간이 충분히 확인되지 않았습니다. 1초 이상 또렷하게 말한 뒤 다시 녹음해 주세요.")
+            notes.append("음량 기반 발화 구간 추정이 충분하지 않아 음향 비교 지표로 사용하지 않습니다. 음성 전사 가능 여부와는 별개입니다.")
         elif speech_duration < 1.0:
             notes.append("발화 구간이 1초보다 짧아 일부 지표의 신뢰도가 낮습니다.")
         if signal_to_noise is not None and signal_to_noise < 8:
@@ -178,9 +180,11 @@ class VoiceAnalysisService:
             "error",
             "-nostdin",
             "-protocol_whitelist",
-            "pipe",
+            "cache,pipe",
+            "-read_ahead_limit",
+            str(len(content)),
             "-i",
-            "pipe:0",
+            "cache:pipe:0",
             "-map",
             "0:a:0?",
             "-vn",
@@ -195,14 +199,16 @@ class VoiceAnalysisService:
             "pipe:1",
         ]
         try:
-            completed = subprocess.run(
-                command,
-                input=content,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=self._decode_timeout_seconds,
-            )
+            with tempfile.TemporaryDirectory(prefix="jellylog-decode-") as cache_directory:
+                completed = subprocess.run(
+                    command,
+                    input=content,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    timeout=self._decode_timeout_seconds,
+                    env={**os.environ, "TMPDIR": cache_directory},
+                )
         except FileNotFoundError as exc:
             logger.error("FFmpeg binary not found: %s", self._ffmpeg_binary)
             raise VoiceAnalysisError("음성 분석 서버에 FFmpeg가 설치되어 있지 않습니다.", status_code=503) from exc

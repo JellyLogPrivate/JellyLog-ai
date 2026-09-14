@@ -1,5 +1,7 @@
 import asyncio
+import io
 import logging
+import wave
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,10 +25,13 @@ class VoiceTranscriptionService:
         self._semaphore = semaphore
 
     async def complete(self, data: VoiceAnalysisData, wav: bytes) -> VoiceAnalysisData:
-        if data.metrics.speech_duration_seconds < 0.5:
-            raise VoiceAnalysisError("말소리를 충분히 확인하지 못했습니다. 다시 녹음해 주세요.", error_code="NO_SPEECH_DETECTED")
         if len(wav) > 14 * 1024 * 1024:
             raise VoiceAnalysisError("전사 가능한 크기를 초과했습니다. 더 짧게 녹음해 주세요.", 413)
+        if data.metrics.speech_duration_seconds < 0.5:
+            with wave.open(io.BytesIO(wav), "rb") as decoded:
+                has_signal = any(decoded.readframes(decoded.getnframes()))
+            if not has_signal:
+                raise VoiceAnalysisError("말소리를 충분히 확인하지 못했습니다. 다시 녹음해 주세요.", error_code="NO_SPEECH_DETECTED")
         try:
             async with asyncio.timeout(settings.AUDIO_TRANSCRIPTION_TIMEOUT_SECONDS):
                 async with self._semaphore:
@@ -42,7 +47,11 @@ class VoiceTranscriptionService:
         rate, overall_rate = transcript_rates(text, data.metrics.speech_duration_seconds, data.metrics.duration_seconds)
         notes = list(data.quality_notes)
         if rate is None:
-            notes.append("전사문과 발화 추정 길이가 크게 달라 말하기 속도는 제외했어요.")
+            notes.append(
+                "발화 추정 길이가 짧아 말하기 속도는 제외했어요."
+                if data.metrics.speech_duration_seconds < 0.5
+                else "전사문과 발화 추정 길이가 크게 달라 말하기 속도는 제외했어요."
+            )
         payload = data.model_dump()
         payload.update(transcript=text, transcript_source="server", quality_notes=notes[:10])
         if notes and data.quality == "good":
