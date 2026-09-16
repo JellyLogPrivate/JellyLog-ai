@@ -327,6 +327,28 @@ class ReportContent(ReportSchema):
 class GroundedReportText(ReportSchema):
     text: str = Field(min_length=1, max_length=350)
     evidence_entry_ids: list[str] = Field(min_length=1, max_length=4)
+    interpretation_ids: list[str] = Field(default_factory=list, max_length=3)
+
+
+class ResearchRecordEvidence(ReportSchema):
+    entry_id: str = Field(min_length=1, max_length=64)
+    quote: str = Field(min_length=3, max_length=300)
+
+
+class ResearchInterpretation(ReportSchema):
+    id: str = Field(min_length=1, max_length=64)
+    study_id: str = Field(min_length=1, max_length=64)
+    passage_ids: list[str] = Field(min_length=1, max_length=2)
+    evidence: list[ResearchRecordEvidence] = Field(min_length=1, max_length=4)
+    hypothesis: str = Field(min_length=5, max_length=400)
+    evidence_connection: str = Field(min_length=5, max_length=500)
+    alternative_explanation: str = Field(min_length=5, max_length=300)
+    uncertainty: str = Field(min_length=5, max_length=300)
+
+
+class ResearchAnalysis(ReportSchema):
+    interpretations: list[ResearchInterpretation] = Field(max_length=3)
+    insufficient_evidence_reason: str = Field(max_length=300)
 
 
 class ReportNarrative(ReportSchema):
@@ -335,6 +357,7 @@ class ReportNarrative(ReportSchema):
 
 
 class EmpatheticReportDraft(ReportExcerpts):
+    analysis: ResearchAnalysis | None = None
     narrative: ReportNarrative | None = None
 
 

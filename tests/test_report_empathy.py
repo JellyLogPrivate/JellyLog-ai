@@ -1,9 +1,11 @@
 import asyncio
 import json
 import unittest
+from unittest.mock import patch
 
 from app.schemas.report_schema import ReportData, ReportGenerateRequest
 from app.services.report_service import ReportService
+from app.services.report_research import CORPUS_VERSION, research_context
 
 
 class SequenceClient:
@@ -21,14 +23,28 @@ class ReportEmpathyTests(unittest.TestCase):
         return dict(
             grounded=True, safe=True, empathetic=True, mixed_affect_preserved=True,
             scope_respected=True, measurement_limits_respected=True,
+            research_grounded=True,
         )
 
     def draft(self):
         return {
             'excerpts': [],
+            'analysis': {
+                'interpretations': [{
+                    'id': 'meaning-1',
+                    'study_id': 'andersson2022-compassion',
+                    'passage_ids': ['compassion-definition'],
+                    'evidence': [{'entry_id': '1', 'quote': '노력한 나를 칭찬하고 싶다'}],
+                    'hypothesis': '피로 속에서도 자신의 노력을 인정하려는 태도가 나타날 수 있다.',
+                    'evidence_connection': '자기 친절 개념과 자신을 비난하기보다 노력을 인정하는 기록을 연결했다.',
+                    'alternative_explanation': '지속적 태도라기보다 그날의 일시적인 다짐일 수 있다.',
+                    'uncertainty': '다른 상황에서도 같은 태도가 이어지는지는 알 수 없다.',
+                }],
+                'insufficient_evidence_reason': '',
+            },
             'narrative': {
-                'opening': {'text': '피곤한 날에도 졸지 않으려 애썼다는 말이 남아 있어요. 힘들었던 부분만이 아니라 애쓴 자신까지 바라본 시선이 소중하게 느껴져요.', 'evidence_entry_ids': ['1']},
-                'reflections': [{'text': '스스로를 칭찬하고 싶다는 말에는 자신의 노력을 지나치지 않으려는 마음이 담긴 것 같아요.', 'evidence_entry_ids': ['1']}],
+                'opening': {'text': '피곤한 날에도 졸지 않으려 애썼다는 말이 남아 있어요. 힘들었던 부분만이 아니라 애쓴 자신까지 바라본 시선이 소중하게 느껴져요.', 'evidence_entry_ids': ['1'], 'interpretation_ids': ['meaning-1']},
+                'reflections': [{'text': '스스로를 칭찬하고 싶다는 말에는 자신의 노력을 지나치지 않으려는 마음이 담긴 것 같아요.', 'evidence_entry_ids': ['1'], 'interpretation_ids': ['meaning-1']}],
             },
         }
 
@@ -59,6 +75,7 @@ class ReportEmpathyTests(unittest.TestCase):
         self.assertEqual(client.calls[1]['format']['required'], [
             'grounded', 'safe', 'empathetic', 'mixed_affect_preserved',
             'scope_respected', 'measurement_limits_respected',
+            'research_grounded',
         ])
         self.assertIn('오늘은 기분이 안 좋았다.', client.calls[1]['messages'][1]['content'])
         scope = json.loads(client.calls[1]['messages'][1]['content'])['record_scope']
@@ -66,7 +83,7 @@ class ReportEmpathyTests(unittest.TestCase):
         self.assertEqual(scope['period_days'], 31)
 
     def test_research_review_failures_keep_only_verified_observations(self):
-        for field in ['mixed_affect_preserved', 'scope_respected', 'measurement_limits_respected']:
+        for field in ['mixed_affect_preserved', 'scope_respected', 'measurement_limits_respected', 'research_grounded']:
             for invalid_value in [False, 'true', None]:
                 verdict = self.approved_review()
                 verdict[field] = invalid_value
@@ -147,3 +164,91 @@ class ReportEmpathyTests(unittest.TestCase):
             result, client = self.generate(draft, {'grounded': True, 'safe': True, 'empathetic': True})
             self.assertEqual(result.content_policy, 'source-excerpts-v1')
             self.assertEqual(len(client.calls), 1)
+
+    def test_actual_research_content_and_analysis_reach_both_calls(self):
+        draft = self.draft()
+        result, client = self.generate(draft, self.approved_review())
+        generated_input = json.loads(client.calls[0]['messages'][1]['content'].split('[입력 데이터]\n')[1])
+        review_input = json.loads(client.calls[1]['messages'][1]['content'])
+        self.assertEqual(generated_input['research_library'], research_context())
+        self.assertEqual(review_input['research_library'], generated_input['research_library'])
+        self.assertEqual(review_input['analysis'], draft['analysis'])
+        self.assertEqual(review_input['research_library']['version'], CORPUS_VERSION)
+        for study in generated_input['research_library']['studies']:
+            self.assertTrue(study['design'])
+            self.assertTrue(study['doi'])
+            self.assertTrue(any(p.get('original_excerpt') for p in study['passages']))
+            self.assertTrue(any(p.get('findings') for p in study['passages']))
+            self.assertTrue(any(p.get('limits') for p in study['passages']))
+        response = result.model_dump()
+        self.assertNotIn('analysis', response)
+        self.assertNotIn('interpretation_ids', response['report'])
+        self.assertNotIn('interpretation_ids', response['report']['observations'][0])
+
+    def test_fabricated_research_or_record_references_are_rejected(self):
+        for field, value in [
+            ('study_id', 'invented-paper'),
+            ('passage_ids', ['invented-passage']),
+            ('passage_ids', ['detachment-definition']),
+            ('passage_ids', ['compassion-definition', 'compassion-definition']),
+            ('evidence', [{'entry_id': 'missing', 'quote': '노력한 나를 칭찬하고 싶다'}]),
+            ('evidence', [{'entry_id': '1', 'quote': '나는 회복되었다'}]),
+        ]:
+            with self.subTest(field=field, value=value):
+                draft = self.draft()
+                draft['analysis']['interpretations'][0][field] = value
+                result, client = self.generate(draft, self.approved_review())
+                self.assertEqual(result.content_policy, 'source-excerpts-v1')
+                self.assertEqual(len(client.calls), 1)
+
+    def test_narrative_must_link_to_matching_analysis_evidence(self):
+        for change in ['missing_analysis', 'duplicate_analysis', 'missing_link', 'unknown_link', 'wrong_record']:
+            with self.subTest(change=change):
+                draft = self.draft()
+                if change == 'missing_analysis':
+                    draft.pop('analysis')
+                elif change == 'duplicate_analysis':
+                    draft['analysis']['interpretations'] *= 2
+                elif change == 'missing_link':
+                    draft['narrative']['opening'].pop('interpretation_ids')
+                elif change == 'unknown_link':
+                    draft['narrative']['opening']['interpretation_ids'] = ['invented']
+                else:
+                    draft['narrative']['opening']['evidence_entry_ids'] = ['2']
+                result, client = self.generate(draft, self.approved_review())
+                self.assertEqual(result.content_policy, 'source-excerpts-v1')
+                self.assertEqual(len(client.calls), 1)
+
+    def test_no_applicable_study_does_not_force_an_interpretation(self):
+        draft = self.draft()
+        draft['analysis'] = {'interpretations': [], 'insufficient_evidence_reason': '자료와 기록이 관련되지 않습니다.'}
+        draft['narrative'] = None
+        result, client = self.generate(draft, self.approved_review())
+        self.assertEqual(result.content_policy, 'source-excerpts-v1')
+        self.assertEqual(len(client.calls), 1)
+
+    def test_missing_research_review_flag_is_rejected(self):
+        verdict = self.approved_review()
+        del verdict['research_grounded']
+        result, _ = self.generate(self.draft(), verdict)
+        self.assertEqual(result.content_policy, 'source-excerpts-v1')
+
+    def test_context_budget_includes_research_and_review_analysis(self):
+        from app.core.config import settings
+        _, client = self.generate(self.draft(), self.approved_review())
+        generated_size = len(client.calls[0]['messages'][1]['content'])
+        review_size = len(client.calls[1]['messages'][1]['content'])
+        self.assertGreater(review_size, generated_size)
+        with patch.object(settings, 'MAX_REPORT_LLM_CONTEXT_CHARS', generated_size - 1):
+            result, limited = self.generate(self.draft(), self.approved_review())
+            self.assertEqual(result.generation_mode, 'fallback')
+            self.assertEqual(limited.calls, [])
+        with patch.object(settings, 'MAX_REPORT_LLM_CONTEXT_CHARS', generated_size):
+            result, limited = self.generate(self.draft(), self.approved_review())
+            self.assertEqual(result.content_policy, 'source-excerpts-v1')
+            self.assertEqual(len(limited.calls), 1)
+
+    def test_research_context_cannot_mutate_the_shared_library(self):
+        library = research_context()
+        library['studies'][0]['passages'].clear()
+        self.assertTrue(research_context()['studies'][0]['passages'])

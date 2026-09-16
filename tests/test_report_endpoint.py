@@ -104,7 +104,7 @@ class ReportEndpointTests(unittest.TestCase):
         self.assertEqual(methodology["clinical_validation"], "not_validated")
         self.assertEqual(methodology["standardized_assessment"], "not_administered")
         self.assertEqual([item["id"] for item in methodology["references"]],
-                         ["watson1988-panas", "dejonckheere2019-dynamics", "who2024-who5"])
+                         ["wendsche2017-detachment", "andersson2022-compassion", "watson1988-panas", "dejonckheere2019-dynamics", "who2024-who5"])
 
     def test_rejects_entries_outside_requested_period(self) -> None:
         payload = {

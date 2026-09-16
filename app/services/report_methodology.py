@@ -1,15 +1,22 @@
 from app.schemas.report_schema import ReportMethodology, ReportReference
+from app.services.report_research import research_context
 
 
 REVIEW_FIELDS = (
     "grounded", "safe", "empathetic", "mixed_affect_preserved",
-    "scope_respected", "measurement_limits_respected",
+    "scope_respected", "measurement_limits_respected", "research_grounded",
 )
 
 
 def report_methodology() -> ReportMethodology:
     return ReportMethodology(
         references=[
+            *[
+                ReportReference(
+                    id=study["id"], title=study["title"], url=study["url"],
+                    application="원문 발췌·연구 설계·결과·한계를 생성과 검토 입력으로 제공함. 개별 리포트의 근거 채택 또는 임상 검증을 뜻하지 않음.",
+                ) for study in research_context()["studies"]
+            ],
             ReportReference(
                 id="watson1988-panas",
                 title="Development and validation of brief measures of positive and negative affect: the PANAS scales",
