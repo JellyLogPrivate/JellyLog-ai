@@ -99,6 +99,12 @@ class ReportEndpointTests(unittest.TestCase):
         self.assertTrue(body["success"])
         self.assertEqual(body["data"]["generation_mode"], "llm")
         self.assertEqual(body["data"]["coverage"]["entry_count"], 3)
+        methodology = body["data"]["methodology"]
+        self.assertEqual(methodology["version"], "research-informed-reflection-v1")
+        self.assertEqual(methodology["clinical_validation"], "not_validated")
+        self.assertEqual(methodology["standardized_assessment"], "not_administered")
+        self.assertEqual([item["id"] for item in methodology["references"]],
+                         ["wendsche2017-detachment", "andersson2022-compassion", "watson1988-panas", "dejonckheere2019-dynamics", "who2024-who5"])
 
     def test_rejects_entries_outside_requested_period(self) -> None:
         payload = {
@@ -164,6 +170,7 @@ class ReportEndpointTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["data"]["generation_mode"], "fallback")
+        self.assertEqual(response.json()["data"]["methodology"]["clinical_validation"], "not_validated")
 
     def test_rejects_self_check_context_raw_scores(self) -> None:
         payload = {

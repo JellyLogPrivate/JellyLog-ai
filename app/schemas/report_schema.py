@@ -16,7 +16,9 @@ _ENTRY_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]+$")
 REPORT_NOTICE = (
     "이 리포트는 사용자가 남긴 기록을 돌아보기 위한 참고용 요약이며, "
     "감정의 의미는 사용자가 정하며 정신건강 상태를 진단하거나 판단하지 않습니다. "
-    "표현 빈도는 해당 표현이 포함된 기록 수이며 감정의 강도나 지속 기간이 아닙니다."
+    "표현 빈도는 해당 표현이 포함된 기록 수이며 감정의 강도나 지속 기간이 아닙니다. "
+    "기록하지 않은 날의 상태는 알 수 없으며, 기록만으로 기간 전체의 상태나 회복을 판단하지 않습니다. "
+    "이 리포트는 심리검사나 진단을 대신하지 않습니다."
 )
 
 
@@ -209,7 +211,7 @@ class EmotionAnalysisEntry(ReportSchema):
     low_mood: float = Field(ge=0, le=1)
     positive_affect: float = Field(ge=0, le=1)
     self_compassion: float = Field(ge=0, le=1)
-    confidence: float = Field(ge=0, le=1)
+    confidence: float = Field(ge=0, le=1, description="모델의 비보정 자기평가이며 정확도 확률·임상 신뢰도가 아님")
     keywords: list[str] = Field(default_factory=list, max_length=3)
 
     @field_validator("id")
@@ -281,7 +283,7 @@ class ReportObservation(ReportSchema):
     category: str = Field(min_length=1, max_length=40)
     text: str = Field(min_length=1, max_length=350)
     evidence_entry_ids: list[str] = Field(min_length=1, max_length=4)
-    confidence: Literal["supported", "limited"]
+    confidence: Literal["supported", "limited"] = Field(description="원문/집계 근거의 종류를 나타내는 제품 표기이며 임상 신뢰도·통계적 유의성이 아님")
 
     @field_validator("evidence_entry_ids")
     @classmethod
@@ -314,6 +316,7 @@ class RecurringTheme(ReportEvidenceItem):
 class ReportContent(ReportSchema):
     title: str = Field(min_length=1, max_length=60)
     opening: str = Field(min_length=1, max_length=350)
+    opening_evidence_entry_ids: list[str] = Field(default_factory=list, max_length=4, description="검토를 통과한 AI 도입 문단의 원문 ID. 서버 집계 문단·기존 응답은 빈 배열임")
     observations: list[ReportObservation] = Field(max_length=3)
     recurring_themes: list[RecurringTheme] = Field(max_length=5)
     restorative_moments: list[ReportEvidenceItem] = Field(max_length=3)
@@ -324,6 +327,28 @@ class ReportContent(ReportSchema):
 class GroundedReportText(ReportSchema):
     text: str = Field(min_length=1, max_length=350)
     evidence_entry_ids: list[str] = Field(min_length=1, max_length=4)
+    interpretation_ids: list[str] = Field(default_factory=list, max_length=3)
+
+
+class ResearchRecordEvidence(ReportSchema):
+    entry_id: str = Field(min_length=1, max_length=64)
+    quote: str = Field(min_length=3, max_length=300)
+
+
+class ResearchInterpretation(ReportSchema):
+    id: str = Field(min_length=1, max_length=64)
+    study_id: str = Field(min_length=1, max_length=64)
+    passage_ids: list[str] = Field(min_length=1, max_length=2)
+    evidence: list[ResearchRecordEvidence] = Field(min_length=1, max_length=4)
+    hypothesis: str = Field(min_length=5, max_length=400)
+    evidence_connection: str = Field(min_length=5, max_length=500)
+    alternative_explanation: str = Field(min_length=5, max_length=300)
+    uncertainty: str = Field(min_length=5, max_length=300)
+
+
+class ResearchAnalysis(ReportSchema):
+    interpretations: list[ResearchInterpretation] = Field(max_length=3)
+    insufficient_evidence_reason: str = Field(max_length=300)
 
 
 class ReportNarrative(ReportSchema):
@@ -332,6 +357,7 @@ class ReportNarrative(ReportSchema):
 
 
 class EmpatheticReportDraft(ReportExcerpts):
+    analysis: ResearchAnalysis | None = None
     narrative: ReportNarrative | None = None
 
 
@@ -347,7 +373,24 @@ class ReportSafety(ReportSchema):
     resources: list[SupportResource] = Field(default_factory=list)
 
 
+class ReportReference(ReportSchema):
+    id: str
+    title: str
+    url: str
+    application: str
+
+
+class ReportMethodology(ReportSchema):
+    version: Literal["research-informed-reflection-v1"] = "research-informed-reflection-v1"
+    clinical_validation: Literal["not_validated"] = "not_validated"
+    interpretation_scope: Literal["record_based_reflection"] = "record_based_reflection"
+    standardized_assessment: Literal["not_administered"] = "not_administered"
+    references: list[ReportReference]
+    limitations: list[str]
+
+
 class ReportData(ReportSchema):
+    methodology: ReportMethodology | None = None
     content_policy: Literal["source-excerpts-v1", "grounded-empathy-v1"] = "source-excerpts-v1"
     status: Literal["complete", "insufficient_data", "safety_support"]
     generation_mode: Literal["llm", "fallback", "safety"]
