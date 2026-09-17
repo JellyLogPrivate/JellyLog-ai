@@ -52,13 +52,14 @@ _EMOTION_ANALYSIS_OUTPUT_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "id": {"type": "string"},
-                    "fatigue": {"type": "number"},
-                    "stress": {"type": "number"},
-                    "anxiety": {"type": "number"},
-                    "low_mood": {"type": "number"},
-                    "positive_affect": {"type": "number"},
-                    "self_compassion": {"type": "number"},
-                    "confidence": {"type": "number"},
+                    "analysis_status": {"type": "string", "enum": ["analyzable", "insufficient_context"]},
+                    "fatigue": {"type": ["number", "null"]},
+                    "stress": {"type": ["number", "null"]},
+                    "anxiety": {"type": ["number", "null"]},
+                    "low_mood": {"type": ["number", "null"]},
+                    "positive_affect": {"type": ["number", "null"]},
+                    "self_compassion": {"type": ["number", "null"]},
+                    "confidence": {"type": ["number", "null"]},
                     "keywords": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -66,6 +67,7 @@ _EMOTION_ANALYSIS_OUTPUT_SCHEMA = {
                 },
                 "required": [
                     "id",
+                    "analysis_status",
                     "fatigue",
                     "stress",
                     "anxiety",
@@ -185,6 +187,8 @@ class ReportService:
             coverage = self._build_coverage(req, voice_observation)
             return self._safety_response(req, coverage, voice_observation)
 
+        deadline = start_deadline(settings.REPORT_REQUEST_TIMEOUT_SECONDS)
+        req = await self._filter_analyzable_records(req, deadline)
         voice_observation = self._build_voice_observation(req)
         coverage = self._build_coverage(req, voice_observation)
 
@@ -200,7 +204,6 @@ class ReportService:
         if context is None:
             logger.warning("Report request exceeded the LLM context budget; using fallback.")
             return self._fallback_response(req, coverage, voice_observation, status="complete")
-        deadline = start_deadline(settings.REPORT_REQUEST_TIMEOUT_SECONDS)
         for attempt in range(1, settings.MAX_REPORT_GENERATION_RETRIES + 1):
             raw_content = await self._call_llm(context, attempt, deadline)
             if raw_content is None:
@@ -223,7 +226,23 @@ class ReportService:
 
         return self._fallback_response(req, coverage, voice_observation, status="complete")
 
-    async def analyze_emotions(self, req: EmotionAnalysisRequest) -> EmotionAnalysisData:
+    async def _filter_analyzable_records(self, req: ReportGenerateRequest, deadline: float) -> ReportGenerateRequest:
+        pending = [entry for entry in req.entries if entry.text and entry.analysis_status is None]
+        statuses = {}
+        if pending:
+            analysis = await self.analyze_emotions(EmotionAnalysisRequest.model_validate({
+                "entries": [{"id": entry.id, "text": entry.text} for entry in pending],
+            }), deadline=deadline)
+            statuses = {entry.id: entry.analysis_status for entry in analysis.entries}
+        entries = [
+            entry for entry in req.entries
+            if (entry.analysis_status or statuses.get(entry.id)) == "analyzable"
+            or (not entry.text and entry.analysis_status != "insufficient_context")
+        ]
+        logger.info("Report eligibility included=%d excluded=%d", len(entries), len(req.entries) - len(entries))
+        return req.model_copy(update={"entries": entries})
+
+    async def analyze_emotions(self, req: EmotionAnalysisRequest, *, deadline: float | None = None) -> EmotionAnalysisData:
         """답변 본문을 LLM으로 의미 분석하고, 누락·형식 오류는 허용하지 않음."""
         if detect_safety_signal(entry.text for entry in req.entries) is not SafetySignal.NORMAL:
             logger.warning("Emotion analysis request received a safety signal; skipped LLM generation.")
@@ -235,7 +254,8 @@ class ReportService:
             return EmotionAnalysisData()
 
         analyzed_entries = []
-        deadline = start_deadline(settings.REPORT_REQUEST_TIMEOUT_SECONDS)
+        if deadline is None:
+            deadline = start_deadline(settings.REPORT_REQUEST_TIMEOUT_SECONDS)
         for offset in range(0, len(req.entries), _EMOTION_ANALYSIS_BATCH_SIZE):
             batch = req.entries[offset : offset + _EMOTION_ANALYSIS_BATCH_SIZE]
             context = self._build_emotion_analysis_context(batch)
@@ -305,7 +325,7 @@ class ReportService:
                         "temperature": 0,
                         "top_p": 1,
                         "seed": 42,
-                        "max_output_tokens": 2_048,
+                        "max_output_tokens": 4_096,
                     },
                 ),
                 timeout=response_timeout,
@@ -398,6 +418,7 @@ class ReportService:
                     keywords.append(keyword)
             normalized_entry: dict[str, object] = {
                 "id": raw_entry.get("id"),
+                "analysis_status": raw_entry.get("analysis_status"),
                 "keywords": keywords[:3],
             }
             normalized_entry.update(
@@ -406,7 +427,7 @@ class ReportService:
             normalized_entries.append(normalized_entry)
 
         return {
-            "analysis_version": "semantic-v1",
+            "analysis_version": "semantic-v2",
             "entries": normalized_entries,
         }
 
@@ -803,7 +824,9 @@ class ReportService:
 
     def _build_fallback_report(self, req: ReportGenerateRequest, coverage: ReportCoverage) -> ReportContent:
         title = f"{req.period.start_date.month}월의 기록 돌아보기"
-        if coverage.text_entry_count < 3:
+        if coverage.entry_count == 0:
+            opening = "분석 대상으로 삼을 수 있는 내용이 아직 부족해요. 남긴 말의 의미나 감정을 임의로 정하지 않을게요."
+        elif coverage.text_entry_count < 3:
             opening = (
                 f"이번 기간에는 {coverage.entry_count}개의 기록이 남아 있어요. "
                 "변화 흐름을 말하기에는 기록이 많지 않아, 남겨 준 내용 위주로 조심스럽게 살펴봤어요."

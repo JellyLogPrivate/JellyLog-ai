@@ -100,6 +100,9 @@ class ReportEntry(ReportSchema):
     source: Literal["daily_answer", "chat", "voice"] = "daily_answer"
     question: str | None = Field(default=None, max_length=300)
     text: str | None = Field(default=None, max_length=1_500)
+    analysis_status: Literal["analyzable", "insufficient_context"] | None = Field(
+        default=None, description="내부 서버가 감정 분석 API에서 확인한 상태. 생략하면 AI 서버에서 확인함",
+    )
     self_check: SelfCheck | None = None
     emotion_tags: list[str] = Field(default_factory=list, max_length=5)
     voice_analysis: VoiceAnalysisData | None = Field(
@@ -205,14 +208,26 @@ class EmotionAnalysisEntry(ReportSchema):
     """LLM이 답변 문맥에서 추출한 감정별 강도임. 진단 지표가 아님."""
 
     id: str = Field(min_length=1, max_length=64)
-    fatigue: float = Field(ge=0, le=1)
-    stress: float = Field(ge=0, le=1)
-    anxiety: float = Field(ge=0, le=1)
-    low_mood: float = Field(ge=0, le=1)
-    positive_affect: float = Field(ge=0, le=1)
-    self_compassion: float = Field(ge=0, le=1)
-    confidence: float = Field(ge=0, le=1, description="모델의 비보정 자기평가이며 정확도 확률·임상 신뢰도가 아님")
+    analysis_status: Literal["analyzable", "insufficient_context"]
+    fatigue: float | None = Field(ge=0, le=1)
+    stress: float | None = Field(ge=0, le=1)
+    anxiety: float | None = Field(ge=0, le=1)
+    low_mood: float | None = Field(ge=0, le=1)
+    positive_affect: float | None = Field(ge=0, le=1)
+    self_compassion: float | None = Field(ge=0, le=1)
+    confidence: float | None = Field(ge=0, le=1, description="모델의 비보정 자기평가이며 정확도 확률·임상 신뢰도가 아님")
     keywords: list[str] = Field(default_factory=list, max_length=3)
+
+    @model_validator(mode="after")
+    def validate_analysis_status(self) -> "EmotionAnalysisEntry":
+        values = (self.fatigue, self.stress, self.anxiety, self.low_mood,
+                  self.positive_affect, self.self_compassion, self.confidence)
+        if self.analysis_status == "insufficient_context":
+            if any(value is not None for value in values) or self.keywords:
+                raise ValueError("분석 근거가 부족하면 강도·confidence는 null, keywords는 빈 배열이어야 합니다.")
+        elif any(value is None for value in values):
+            raise ValueError("분석 가능한 기록에는 모든 강도가 필요합니다.")
+        return self
 
     @field_validator("id")
     @classmethod
@@ -235,7 +250,7 @@ class EmotionAnalysisEntry(ReportSchema):
 
 
 class EmotionAnalysisData(ReportSchema):
-    analysis_version: Literal["semantic-v1"] = "semantic-v1"
+    analysis_version: Literal["semantic-v2"] = "semantic-v2"
     entries: list[EmotionAnalysisEntry] = Field(default_factory=list, max_length=60)
     safety_level: Literal["normal", "support"] = "normal"
     safety_message: str | None = None

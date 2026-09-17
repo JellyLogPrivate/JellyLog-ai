@@ -33,7 +33,7 @@ class ReportServiceTests(unittest.TestCase):
                 "end_date": "2026-08-31",
                 "label": "8월",
             },
-            "entries": entries,
+            "entries": [{"analysis_status": "analyzable", **entry} for entry in entries],
         }
         if comparison:
             payload["comparison"] = comparison
@@ -72,6 +72,7 @@ class ReportServiceTests(unittest.TestCase):
                 "entries": [
                     {
                         "id": "entry-1",
+                        "analysis_status": "analyzable",
                         "fatigue": 0.8,
                         "stress": 0.1,
                         "anxiety": 0.0,
@@ -100,7 +101,7 @@ class ReportServiceTests(unittest.TestCase):
 
         result = asyncio.run(service.analyze_emotions(request))
 
-        self.assertEqual(result.analysis_version, "semantic-v1")
+        self.assertEqual(result.analysis_version, "semantic-v2")
         self.assertEqual(result.entries[0].fatigue, 0.8)
         self.assertEqual(result.entries[0].self_compassion, 0.7)
         self.assertEqual(result.entries[0].keywords, [])
@@ -116,6 +117,7 @@ class ReportServiceTests(unittest.TestCase):
           "entries": [
             {
               "id": "entry-1",
+              "analysis_status": "analyzable",
               "fatigue": 0.2,
               "stress": 0.1,
               "anxiety": 0,
@@ -147,6 +149,7 @@ class ReportServiceTests(unittest.TestCase):
                 "entries": [
                     {
                         "id": "entry-1",
+                        "analysis_status": "analyzable",
                         "fatigue": 0.2,
                         "stress": 0.1,
                         "anxiety": 0,
@@ -171,7 +174,7 @@ class ReportServiceTests(unittest.TestCase):
 
         result = asyncio.run(service.analyze_emotions(request))
 
-        self.assertEqual(result.analysis_version, "semantic-v1")
+        self.assertEqual(result.analysis_version, "semantic-v2")
         self.assertEqual(result.entries[0].keywords, [])
 
     def test_rejects_emotion_analysis_when_the_llm_omits_an_entry(self) -> None:
