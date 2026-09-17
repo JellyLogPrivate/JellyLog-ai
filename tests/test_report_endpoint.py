@@ -34,6 +34,7 @@ class EmotionFakeOllamaClient:
                         "entries": [
                             {
                                 "id": "entry-1",
+                                "analysis_status": "analyzable",
                                 "fatigue": 0.8,
                                 "stress": 0.1,
                                 "anxiety": 0.0,
@@ -71,7 +72,7 @@ class ReportEndpointTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         data = response.json()["data"]
-        self.assertEqual(data["analysis_version"], "semantic-v1")
+        self.assertEqual(data["analysis_version"], "semantic-v2")
         self.assertEqual(data["entries"][0]["fatigue"], 0.8)
         self.assertEqual(data["entries"][0]["self_compassion"], 0.7)
         self.assertEqual(data["entries"][0]["keywords"], [])
@@ -92,6 +93,7 @@ class ReportEndpointTests(unittest.TestCase):
                 client=FakeOllamaClient(),
                 llm_semaphore=asyncio.Semaphore(1),
             )
+            payload["entries"] = [{"analysis_status": "analyzable", **entry} for entry in payload["entries"]]
             response = client.post("/api/v1/reports/generate", json=payload)
 
         self.assertEqual(response.status_code, 200, response.text)

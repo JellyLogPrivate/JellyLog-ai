@@ -35,6 +35,7 @@ class FakeOllamaClient:
                             "missing_context": [],
                             "inference_risk": "low",
                             "reply": self.content,
+                            "input_status": "understood",
                         },
                         ensure_ascii=False,
                     )
@@ -195,6 +196,7 @@ class ConversationServiceTests(unittest.TestCase):
                                 "missing_context": [],
                                 "inference_risk": "low",
                                 "reply": "밥을 먹었다는 말이 반갑게 들려. 오늘 식사는 어땠어?",
+                                "input_status": "understood",
                             },
                             ensure_ascii=False,
                         )
@@ -228,6 +230,7 @@ class ConversationServiceTests(unittest.TestCase):
                                 "missing_context": [],
                                 "inference_risk": "low",
                                 "reply": "음악을 들으며 조금 편안해졌구나.",
+                                "input_status": "understood",
                             },
                             ensure_ascii=False,
                         )
@@ -250,7 +253,7 @@ class ConversationServiceTests(unittest.TestCase):
                     "message": {
                         "content": (
                             "```json\n"
-                            '{"reply":"밥을 챙겨 먹었다니 다행이야. 오늘 식사는 어땠어?"}'
+                            '{"input_status":"understood","reply":"밥을 챙겨 먹었다니 다행이야. 오늘 식사는 어땠어?"}'
                             "\n```"
                         )
                     }
@@ -293,6 +296,7 @@ class ConversationServiceTests(unittest.TestCase):
                                     "missing_context": [],
                                     "inference_risk": "low",
                                     "reply": "집에 오자마자 밥부터",
+                                    "input_status": "understood",
                                 },
                                 ensure_ascii=False,
                             )

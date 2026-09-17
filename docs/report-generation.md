@@ -10,7 +10,7 @@
 - `report.opening_evidence_entry_ids`는 검토를 통과한 AI 도입 문단의 근거 ID임. 서버 집계 문단·안전 안내는 빈 배열임.
 - 모델의 사실·안전·공감·혼합 표현 보존·기록 범위·측정 한계·연구 근거 검토가 하나라도 누락되거나 true가 아니면 공감 문단을 버리고 검증된 집계/발췌를 유지함. 모델 판정 자체도 오류 가능성이 있음.
 - `coverage.limitations`에 요청 기간 일수와 실제 글 기록일 수를 제공함. 기록 없는 날은 상태를 추정하지 않음.
-- 기존 `content_policy`와 감정 분석 버전·점수 산식은 유지함. 새 방법론 버전은 점수의 임상 검증 버전이 아님.
+- 기존 `content_policy`와 점수 산식은 유지함. 감정 분석은 분석 가능 여부를 구분하는 `semantic-v2`임. 방법론 버전은 점수의 임상 검증 버전이 아님.
 - NestJS는 기존 앱 계약을 유지하며 `insights`에 서버가 계산한 기록 범위 안내를 추가함. 현재 `methodology`와 도입 문단 근거 ID 전체를 DB·모바일 응답에 전달하는 것은 별도 작업임.
 
 ## 문맥 기반 감정 강도 API
@@ -33,17 +33,18 @@ Content-Type: application/json
 }
 ```
 
-응답의 각 강도는 `0~1` 범위임. 여러 감정이 함께 나타날 수 있으며, 진단이나 상태 판정에 사용하지 않음.
+`analysis_status=analyzable`일 때 각 강도는 `0~1` 범위임. 여러 감정이 함께 나타날 수 있으며, 진단이나 상태 판정에 사용하지 않음.
 
 ```json
 {
   "success": true,
   "message": "감정 강도 분석이 완료되었습니다.",
   "data": {
-    "analysis_version": "semantic-v1",
+    "analysis_version": "semantic-v2",
     "entries": [
       {
         "id": "opaque-record-001",
+        "analysis_status": "analyzable",
         "fatigue": 0.8,
         "stress": 0.1,
         "anxiety": 0.0,
@@ -61,6 +62,18 @@ Content-Type: application/json
 강도는 호환성을 위해 유지하는 실험적 AI 추정값임. 실제 감정의 강도·정신건강 상태·상담 필요 여부를 판정하지 않음. `keywords`는 원문의 2~30자 완결 문장만 허용하며 감정 이름으로 바꿔 쓰거나 문장 중간을 자르면 제외함. 긴 문장은 축약하지 않고 생략함. 일반 서버가 산식과 수치 저장을 담당함.
 
 긴급 안전 신호가 있으면 모델을 호출하지 않고 `safety_level: "support"`와 빈 `entries`를 반환함. 일반 서버는 이를 안전 지원 응답으로 전환하며 리포트를 저장하지 않음.
+
+### 분석할 정보가 부족한 기록
+
+- 저장된 답변의 가치·성의를 평가하지 않음. 짧음·욕설·다른 주제라는 이유만으로 제외하지 않음.
+- 모델이 무작위 문자, 의미 없는 반복, 감정 강도를 뒷받침할 표현 부족을 문맥으로 판단함. 단어 블랙리스트·최소 글자 수로 판정하지 않음.
+- `analysis_status=insufficient_context`이면 모든 강도와 `confidence`가 `null`, `keywords=[]`임. 모든 입력 ID는 한 번씩 반환함. `0점`이나 중립 강도로 대체하지 않음.
+- 상태 누락·불일치·API 실패는 502임. 모델 장애와 자료 부족을 구분함. 분류 자체도 모델 판단이며 오분류 가능성이 있음.
+- `/generate`의 `entries[].analysis_status`는 내부 서버가 위 API에서 확인한 상태만 전달함. 앱 입력을 그대로 전달하면 안 됨. 생략된 글 기록은 생성 전에 분석하며 전체 요청 시간 예산을 공유함.
+- 안전 점검은 제외 전에 모든 전달 기록에 수행함. 제외된 기록은 본문·집계·음성 비교에 사용하지 않음. 전부 제외되면 `status=insufficient_data`, `coverage.text_entry_count=0`으로 반환함.
+- NestJS는 전부 제외된 경우 400 자료 부족 안내를 반환하며 리포트를 저장/덮어쓰지 않음. 일부 제외 시 남은 기록만 월간 점수·요일별 평균·본문에 사용함.
+- 내부 감정 API 계약이 바뀌므로 AI/NestJS를 같은 배포 작업으로 갱신해야 함. 구버전과 혼용하면 502가 발생할 수 있음. 앱의 기존 응답 구조는 유지함. DB 마이그레이션 불필요함.
+- 강도의 nullable JSON Schema는 `type: ["number", "null"]`로 전달함. [Gemini 구조화 출력 공식 문서](https://ai.google.dev/gemini-api/docs/structured-output)의 지원 형식을 사용함. 상태 필드가 늘어난 15건 배치 출력을 위해 출력 한도를 4,096토큰으로 설정함.
 
 ## 요청
 

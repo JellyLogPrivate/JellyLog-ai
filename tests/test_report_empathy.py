@@ -53,8 +53,8 @@ class ReportEmpathyTests(unittest.TestCase):
         request = ReportGenerateRequest.model_validate({
             'period': {'start_date': '2026-08-01', 'end_date': '2026-08-31'},
             'entries': [
-                {'id': '1', 'date': '2026-08-01', 'text': '피곤했지만 졸지 않으려 노력한 나를 칭찬하고 싶다.'},
-                {'id': '2', 'date': '2026-08-02', 'text': '오늘은 기분이 안 좋았다.'},
+                {'id': '1', 'date': '2026-08-01', 'text': '피곤했지만 졸지 않으려 노력한 나를 칭찬하고 싶다.', 'analysis_status': 'analyzable'},
+                {'id': '2', 'date': '2026-08-02', 'text': '오늘은 기분이 안 좋았다.', 'analysis_status': 'analyzable'},
             ],
         })
         result = asyncio.run(ReportService(client, asyncio.Semaphore(1)).generate(request))
@@ -116,7 +116,7 @@ class ReportEmpathyTests(unittest.TestCase):
     def test_coverage_does_not_count_same_day_entries_as_multiple_days(self):
         request = ReportGenerateRequest.model_validate({
             'period': {'start_date': '2026-08-01', 'end_date': '2026-08-31'},
-            'entries': [{'id': str(i), 'date': '2026-08-01', 'text': '합성 기록입니다.'} for i in range(3)],
+            'entries': [{'id': str(i), 'date': '2026-08-01', 'text': '합성 기록입니다.', 'analysis_status': 'analyzable'} for i in range(3)],
         })
         client = SequenceClient([{'excerpts': []}])
         result = asyncio.run(ReportService(client, asyncio.Semaphore(1)).generate(request))

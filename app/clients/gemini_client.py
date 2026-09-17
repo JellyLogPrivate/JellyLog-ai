@@ -22,6 +22,8 @@ def _simplify_response_schema(value: Any) -> Any:
     simplified: dict[str, Any] = {}
     if "type" in value:
         simplified["type"] = value["type"]
+    if "enum" in value:
+        simplified["enum"] = value["enum"]
     if "properties" in value:
         simplified["properties"] = {
             name: _simplify_response_schema(schema)

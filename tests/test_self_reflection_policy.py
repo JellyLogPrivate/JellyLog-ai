@@ -19,7 +19,7 @@ class SelfReflectionPolicyTests(unittest.TestCase):
     def generate(self, excerpts, texts):
         request = ReportGenerateRequest.model_validate({
             "period": {"start_date": "2026-08-01", "end_date": "2026-08-31"},
-            "entries": [{"id": str(i), "date": "2026-08-01", "text": text}
+            "entries": [{"id": str(i), "date": "2026-08-01", "text": text, "analysis_status": "analyzable"}
                         for i, text in enumerate(texts)],
         })
         service = ReportService(Client({"excerpts": excerpts}), asyncio.Semaphore(1))
@@ -50,6 +50,7 @@ class SelfReflectionPolicyTests(unittest.TestCase):
 
     def test_emotion_keywords_are_complete_source_sentences_only(self):
         service = ReportService(Client({"entries": [{
+            "analysis_status": "analyzable",
             "id": "1", "fatigue": 0, "stress": 0, "anxiety": 0, "low_mood": 0,
             "positive_affect": 0, "self_compassion": 0, "confidence": 0,
             "keywords": ["피곤", "안정", "피곤하지 않았다."],

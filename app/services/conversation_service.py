@@ -118,8 +118,9 @@ _CONVERSATION_REPLY_SCHEMA = {
     "type": "object",
     "properties": {
         "reply": {"type": "string"},
+        "input_status": {"type": "string", "enum": ["understood", "unclear"]},
     },
-    "required": ["reply"],
+    "required": ["input_status", "reply"],
 }
 _FALLBACK_REPLIES = (
     "이야기를 남겨줘서 고마워. 지금은 여기서 마쳐도 괜찮아.",
@@ -127,6 +128,7 @@ _FALLBACK_REPLIES = (
     "말해줘서 고마워. 더 남길지는 네가 정해도 돼.",
     "여기에 이야기를 남겼구나. 지금은 답을 찾지 않아도 괜찮아.",
 )
+_UNCLEAR_REPLY = "어떤 뜻인지 아직 잘 이해하지 못했어. 원하면 짧게 다시 적어도 되고, 여기서 마쳐도 괜찮아."
 
 
 @dataclass(frozen=True)
@@ -173,6 +175,9 @@ class ConversationService:
             if raw_reply is None:
                 continue
             reply = self._extract_structured_reply(raw_reply)
+            if reply == _UNCLEAR_REPLY:
+                logger.info("Conversation input_status=unclear; skipped emotional interpretation.")
+                return ConversationReplyResult(reply=reply, generation_mode="fallback", conversation_status="ongoing")
             if reply is None or self._contains_prohibited_reply(reply):
                 logger.warning("Conversation LLM attempt %d produced an unsafe or invalid reply.", attempt)
                 continue
@@ -348,6 +353,10 @@ class ConversationService:
         except json.JSONDecodeError:
             return None
         if not isinstance(payload, dict):
+            return None
+        if payload.get("input_status") == "unclear":
+            return _UNCLEAR_REPLY
+        if payload.get("input_status") != "understood":
             return None
         return cls._clean_reply(payload.get("reply"))
 

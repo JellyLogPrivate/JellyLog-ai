@@ -54,7 +54,7 @@ class SafetyAndReportGuardTests(unittest.TestCase):
                     "end_date": "2026-08-31",
                     "label": label,
                 },
-                "entries": entries,
+                "entries": [{"analysis_status": "analyzable", **entry} for entry in entries],
             }
         )
 
