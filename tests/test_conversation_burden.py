@@ -12,9 +12,9 @@ from app.core.prompts import SYSTEM_CONVERSATION_PROMPT, SYSTEM_CONVERSATION_REP
 from app.core.config import settings
 
 
-def draft(reply, *, asks=False, quote="", status="understood"):
+def draft(reply, *, asks=False, quote="", status="understood", reflection_only=False):
     return {"input_status": status, "asks_for_more": asks,
-            "question_request_quote": quote, "reply": reply}
+            "question_request_quote": quote, "reply": reply, "is_reflection_only": reflection_only}
 
 
 class Client:
@@ -44,6 +44,61 @@ class ConversationBurdenTests(unittest.TestCase):
         self.assertEqual(result.generation_mode, "llm")
         self.assertEqual(len(client.calls), 1)
         self.assertTrue(result.can_continue)
+
+    def test_model_identified_paraphrase_is_rewritten_with_warmth(self):
+        for echo in ("슬펐군요.", "슬펐구나.", "슬픔을 경험했네."):
+            with self.subTest(echo=echo):
+                warm = "그 말을 가볍게 넘기고 싶진 않아. 지금 당장 괜찮아지지 않아도 돼."
+                client = Client(draft(echo, reflection_only=True), draft(warm))
+                result = self.generate(client, self.request("슬펐어"))
+                self.assertEqual(result.reply, warm)
+                self.assertEqual(result.generation_mode, "llm")
+                self.assertEqual(len(client.calls), 2)
+                self.assertIn("다정한 반응", client.calls[1]["messages"][1]["content"])
+
+    def test_empathy_self_check_is_required_and_strict(self):
+        for value in (None, "false", 0):
+            with self.subTest(value=value):
+                candidate = draft("슬펐구나.", reflection_only=value)
+                client = Client(candidate, draft("애써 밝게 말하지 않아도 돼."))
+                result = self.generate(client, self.request("슬펐어"))
+                self.assertEqual(result.reply, "애써 밝게 말하지 않아도 돼.")
+                self.assertEqual(len(client.calls), 2)
+        candidate.pop("is_reflection_only")
+        self.assertTrue(ConversationService._needs_empathic_rewrite(json.dumps(candidate)))
+
+    def test_warm_acknowledgment_is_not_rejected_for_its_sentence_ending(self):
+        warm = "기다리던 소식이 왔구나. 합격 축하해!"
+        client = Client(draft(warm))
+        result = self.generate(client, self.request("기다리던 합격 소식이 왔어"))
+        self.assertEqual(result.reply, warm)
+        self.assertEqual(len(client.calls), 1)
+        self.assertIn("is_reflection_only", client.calls[0]["format"]["required"])
+
+    def test_repeatedly_reflective_output_fails_instead_of_returning_canned_empathy(self):
+        client = Client(draft("슬펐군요.", reflection_only=True))
+        with patch.object(settings, "MAX_GENERATION_RETRIES", 1), TestClient(app) as http:
+            http.app.state.conversation_service = ConversationService(client, asyncio.Semaphore(1))
+            response = http.post("/api/v1/conversations/reply", json=self.request("슬펐어").model_dump())
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(len(client.calls), 2)
+
+    def test_short_stop_acknowledgment_and_public_contract_remain_valid(self):
+        client = Client(draft("알겠어. 더 묻지 않을게."))
+        with TestClient(app) as http:
+            http.app.state.conversation_service = ConversationService(client, asyncio.Semaphore(1))
+            response = http.post("/api/v1/conversations/reply", json=self.request("그만 물어봐").model_dump())
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn("is_reflection_only", response.json()["data"])
+        self.assertEqual(len(client.calls), 1)
+
+    def test_empathy_prompt_does_not_require_mirroring_or_invented_context(self):
+        for prompt in (SYSTEM_CONVERSATION_PROMPT, SYSTEM_CONVERSATION_REPAIR_PROMPT):
+            self.assertIn("is_reflection_only", prompt)
+            self.assertIn("그 말을 그대로 되풀이하라는 뜻은 아닙니다", prompt)
+            self.assertIn("말하지 않은 사건·원인", prompt)
+            self.assertIn("고정 문구로 반복하지 않기", prompt)
+            self.assertNotIn("그 사람의 표현으로만 되짚으세요", prompt)
 
     def test_unsolicited_questions_and_invitations_are_rewritten_not_published(self):
         cases = [

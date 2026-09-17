@@ -116,7 +116,7 @@ class InputEligibilityTests(unittest.TestCase):
     def test_short_messages_are_not_blocked_by_length_or_profanity(self):
         for text in ("몰라", "귀찮아", "ㅋㅋ", "밥 먹었어", "씨발 짜증나"):
             with self.subTest(text=text):
-                client = Client({"input_status": "understood", "asks_for_more": False, "question_request_quote": "", "reply": "여기서 마쳐도 괜찮아."})
+                client = Client({"input_status": "understood", "asks_for_more": False, "is_reflection_only": False, "question_request_quote": "", "reply": "여기서 마쳐도 괜찮아."})
                 request = ConversationReplyRequest.model_validate({
                     "conversation_id": "test", "user_name": "테스트", "daily_question": "오늘은 어땠어?",
                     "messages": [], "user_message": text,
