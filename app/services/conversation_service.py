@@ -122,8 +122,9 @@ _CONVERSATION_REPLY_SCHEMA = {
         "input_status": {"type": "string", "enum": ["understood", "unclear"]},
         "asks_for_more": {"type": "boolean"},
         "question_request_quote": {"type": "string"},
+        "is_reflection_only": {"type": "boolean"},
     },
-    "required": ["input_status", "asks_for_more", "question_request_quote", "reply"],
+    "required": ["input_status", "asks_for_more", "question_request_quote", "reply", "is_reflection_only"],
 }
 _FALLBACK_REPLIES = (
     "이야기를 남겨줘서 고마워. 지금은 여기서 마쳐도 괜찮아.",
@@ -191,12 +192,14 @@ class ConversationService:
                 logger.warning("Conversation LLM attempt %d produced an unsafe or invalid reply.", attempt)
                 continue
             follow_up_violation = self._question_policy_violation(raw_reply, reply, req)
+            reflection_only = self._needs_empathic_rewrite(raw_reply)
             if (
                 not self._is_complete_reply(reply)
                 or self._repeats_history(reply, req)
                 or follow_up_violation
+                or reflection_only
             ):
-                logger.warning("Conversation LLM attempt %d needs a non-probing rewrite follow_up_violation=%s.", attempt, follow_up_violation)
+                logger.warning("Conversation LLM attempt %d needs a rewrite follow_up_violation=%s reflection_only=%s.", attempt, follow_up_violation, reflection_only)
                 reply = await self._repair_reply(req, reply, attempt, deadline)
                 if (
                     reply is None
@@ -311,7 +314,7 @@ class ConversationService:
                 "user_message": req.user_message,
                 "messages": [message.model_dump() for message in req.messages],
                 "candidate_reply": candidate_reply,
-                "rewrite_instruction": "이전 AI 답변을 반복하지 말고 이번 말에 짧게 반응하세요. 질문, 더 자세한 설명 요청, 대화 유도 없이 1~2문장으로 끝내세요. 감정을 추측하지 말고 완결된 문장으로 작성하세요.",
+                "rewrite_instruction": "이전 AI 답변이나 사용자 말을 단순히 바꿔 읽지 말고, 이번 말에 맞는 다정한 반응을 담으세요. 이유를 모르더라도 감정을 존중할 수 있습니다. 질문, 더 자세한 설명 요청, 대화 유도 없이 1~2문장으로 끝내세요. 말하지 않은 감정·사건·노력은 추측하지 말고 완결된 문장으로 작성하세요.",
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -332,9 +335,21 @@ class ConversationService:
         if raw_repair is None:
             return None
         reply = self._extract_structured_reply(raw_repair)
-        if reply is None or self._question_policy_violation(raw_repair, reply, req, allow_question=False):
+        if (
+            reply is None
+            or self._question_policy_violation(raw_repair, reply, req, allow_question=False)
+            or self._needs_empathic_rewrite(raw_repair)
+        ):
             return None
         return reply
+
+    @classmethod
+    def _needs_empathic_rewrite(cls, raw_reply: str) -> bool:
+        try:
+            payload = json.loads(cls._extract_json_object(raw_reply) or "{}")
+        except (TypeError, ValueError):
+            return True
+        return not isinstance(payload, dict) or payload.get("is_reflection_only") is not False
 
     @classmethod
     def _question_policy_violation(
