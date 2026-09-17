@@ -39,7 +39,7 @@ Content-Type: application/json
   "message": "대화 응답이 생성되었습니다.",
   "data": {
     "conversation_id": "daily-20260820-001",
-    "reply": "우산을 같이 쓴 순간이 기억에 남았구나. 그때 나눈 말 중 남기고 싶은 말이 있어?",
+    "reply": "우산을 같이 쓴 순간이 기억에 남았구나. 소소한 장면도 하루의 기록이 될 수 있지.",
     "generation_mode": "llm",
     "conversation_status": "ongoing",
     "can_continue": true,
@@ -63,6 +63,8 @@ Content-Type: application/json
 대화 생성 출력 한도는 1,024토큰, 재작성은 768토큰임. Gemini 2.5 Flash/Flash-Lite에서만 대화 요청의 thinking budget을 0으로 지정함. 다른 모델에는 강제로 적용하지 않음. 제공사가 `MAX_TOKENS` 또는 차단 종료 사유를 반환하면 부분 응답을 사용하지 않음. [Google thinking 설정 문서](https://ai.google.dev/gemini-api/docs/generate-content/thinking) 참고함.
 
 로그에는 `finish_reason`, 출력·thinking 토큰 수, `mode=llm`, 이력 메시지 수와 재시도 실패를 기록함. 이 진단 로그에는 사용자 본문이나 API 키를 넣지 않음. 운영 장애 원인은 해당 시점 로그로 별도 확인해야 함.
+
+질문·대화·리포트의 제공사 호출 예외는 작업명, 시도 횟수, 예외 종류, 확인 가능한 HTTP 상태만 기록함. 제공사 예외 본문·traceback은 기록하지 않음. 모델 출력은 내부 JSON으로 받고 `reply` 문자열만 사용자에게 전달함.
 
 오류는 `{ "detail": "..." }` 형식이며 요청 형식 오류는 `422`, 인증 실패는 `401`, 본문 초과는 `413`임.
 

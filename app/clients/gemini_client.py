@@ -24,6 +24,8 @@ def _simplify_response_schema(value: Any) -> Any:
         simplified["type"] = value["type"]
     if "enum" in value:
         simplified["enum"] = value["enum"]
+    if "description" in value:
+        simplified["description"] = value["description"]
     if "properties" in value:
         simplified["properties"] = {
             name: _simplify_response_schema(schema)
@@ -42,7 +44,6 @@ def _simplify_response_schema(value: Any) -> Any:
         variants = [
             _simplify_response_schema(schema)
             for schema in value["anyOf"]
-            if schema.get("type") != "null"
         ]
         if len(variants) == 1:
             return variants[0]

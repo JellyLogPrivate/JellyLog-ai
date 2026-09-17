@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.clients.gemini_client import LlmClient
 from app.core.config import settings
 from app.core.llm_deadline import remaining_timeout, start_deadline
+from app.core.llm_errors import log_llm_failure
 from app.core.prompts import SYSTEM_QUESTION_PROMPT
 from app.schemas.question_schema import (
     DailyQuestionRequest,
@@ -390,8 +391,8 @@ class QuestionService:
             return response['message']['content'].strip()
         except asyncio.TimeoutError:
             logger.warning("[%d차 시도] LLM 대기 또는 응답 시간이 초과되었습니다.", attempt)
-        except Exception:
-            logger.exception("[%d차 시도] Gemini 호출 실패", attempt)
+        except Exception as error:
+            log_llm_failure(logger, "Question LLM", attempt, error)
         finally:
             if acquired:
                 self._semaphore.release()

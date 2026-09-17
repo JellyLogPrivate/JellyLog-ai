@@ -209,13 +209,13 @@ class EmotionAnalysisEntry(ReportSchema):
 
     id: str = Field(min_length=1, max_length=64)
     analysis_status: Literal["analyzable", "insufficient_context"]
-    fatigue: float | None = Field(ge=0, le=1)
-    stress: float | None = Field(ge=0, le=1)
-    anxiety: float | None = Field(ge=0, le=1)
-    low_mood: float | None = Field(ge=0, le=1)
-    positive_affect: float | None = Field(ge=0, le=1)
-    self_compassion: float | None = Field(ge=0, le=1)
-    confidence: float | None = Field(ge=0, le=1, description="모델의 비보정 자기평가이며 정확도 확률·임상 신뢰도가 아님")
+    fatigue: float | None = Field(strict=True, ge=0, le=1)
+    stress: float | None = Field(strict=True, ge=0, le=1)
+    anxiety: float | None = Field(strict=True, ge=0, le=1)
+    low_mood: float | None = Field(strict=True, ge=0, le=1)
+    positive_affect: float | None = Field(strict=True, ge=0, le=1)
+    self_compassion: float | None = Field(strict=True, ge=0, le=1)
+    confidence: float | None = Field(strict=True, ge=0, le=1, description="모델의 비보정 자기평가이며 정확도 확률·임상 신뢰도가 아님")
     keywords: list[str] = Field(default_factory=list, max_length=3)
 
     @model_validator(mode="after")
