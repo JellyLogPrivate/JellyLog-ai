@@ -119,8 +119,10 @@ _CONVERSATION_REPLY_SCHEMA = {
     "properties": {
         "reply": {"type": "string"},
         "input_status": {"type": "string", "enum": ["understood", "unclear"]},
+        "asks_for_more": {"type": "boolean"},
+        "question_request_quote": {"type": "string"},
     },
-    "required": ["input_status", "reply"],
+    "required": ["input_status", "asks_for_more", "question_request_quote", "reply"],
 }
 _FALLBACK_REPLIES = (
     "이야기를 남겨줘서 고마워. 지금은 여기서 마쳐도 괜찮아.",
@@ -128,7 +130,12 @@ _FALLBACK_REPLIES = (
     "말해줘서 고마워. 더 남길지는 네가 정해도 돼.",
     "여기에 이야기를 남겼구나. 지금은 답을 찾지 않아도 괜찮아.",
 )
-_UNCLEAR_REPLY = "어떤 뜻인지 아직 잘 이해하지 못했어. 원하면 짧게 다시 적어도 되고, 여기서 마쳐도 괜찮아."
+_UNCLEAR_REPLY = "지금 적은 말의 뜻은 잘 이해하지 못했어. 뜻을 짐작해서 말하지는 않을게."
+_FOLLOW_UP_REQUEST = re.compile(
+    r"(?:말해|이야기해|얘기해|들려|알려|설명해|표현해|적어|써|공유해)\s*(?:줘(?!서)|줄래|줄\s*수|주겠|봐|보자)"
+    r"|(?:더|자세히|구체적으로).{0,12}(?:말해|이야기해|얘기해|설명해|듣고\s*싶|궁금)"
+    r"|(?:말해|이야기해|얘기해|적어|표현해)\s*도\s*(?:괜찮|좋아)"
+)
 
 
 @dataclass(frozen=True)
@@ -138,6 +145,7 @@ class ConversationReplyResult:
     conversation_status: Literal["ongoing", "safety_support"]
     can_continue: bool = True
     safety: ConversationSafety = field(default_factory=ConversationSafety)
+    is_input_guidance: bool = False
 
 
 class ConversationService:
@@ -177,12 +185,17 @@ class ConversationService:
             reply = self._extract_structured_reply(raw_reply)
             if reply == _UNCLEAR_REPLY:
                 logger.info("Conversation input_status=unclear; skipped emotional interpretation.")
-                return ConversationReplyResult(reply=reply, generation_mode="fallback", conversation_status="ongoing")
+                return ConversationReplyResult(reply=reply, generation_mode="fallback", conversation_status="ongoing", is_input_guidance=True)
             if reply is None or self._contains_prohibited_reply(reply):
                 logger.warning("Conversation LLM attempt %d produced an unsafe or invalid reply.", attempt)
                 continue
-            if not self._is_complete_reply(reply) or self._repeats_history(reply, req):
-                logger.warning("Conversation LLM attempt %d produced an incomplete or repeated reply; requesting a rewrite.", attempt)
+            follow_up_violation = self._question_policy_violation(raw_reply, reply, req)
+            if (
+                not self._is_complete_reply(reply)
+                or self._repeats_history(reply, req)
+                or follow_up_violation
+            ):
+                logger.warning("Conversation LLM attempt %d needs a non-probing rewrite follow_up_violation=%s.", attempt, follow_up_violation)
                 reply = await self._repair_reply(req, reply, attempt, deadline)
                 if (
                     reply is None
@@ -297,7 +310,7 @@ class ConversationService:
                 "user_message": req.user_message,
                 "messages": [message.model_dump() for message in req.messages],
                 "candidate_reply": candidate_reply,
-                "rewrite_instruction": "이전 AI 답변을 반복하지 말고 이번 사용자 메시지에 직접 답하세요. 감정을 추측하지 말고 완결된 문장으로 작성하세요.",
+                "rewrite_instruction": "이전 AI 답변을 반복하지 말고 이번 말에 짧게 반응하세요. 질문, 더 자세한 설명 요청, 대화 유도 없이 1~2문장으로 끝내세요. 감정을 추측하지 말고 완결된 문장으로 작성하세요.",
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -313,10 +326,33 @@ class ConversationService:
                 "max_output_tokens": 768,
             },
             operation="Conversation reply rewrite",
+            format=_CONVERSATION_REPLY_SCHEMA,
         )
         if raw_repair is None:
             return None
-        return self._clean_reply(raw_repair)
+        reply = self._extract_structured_reply(raw_repair)
+        if reply is None or self._question_policy_violation(raw_repair, reply, req, allow_question=False):
+            return None
+        return reply
+
+    @classmethod
+    def _question_policy_violation(
+        cls, raw_reply: str, reply: str, req: ConversationReplyRequest, *, allow_question: bool = True,
+    ) -> bool:
+        try:
+            payload = json.loads(cls._extract_json_object(raw_reply) or "{}")
+        except (TypeError, ValueError):
+            return True
+        if not isinstance(payload, dict) or type(payload.get("asks_for_more")) is not bool:
+            return True
+        quote = payload.get("question_request_quote")
+        if not isinstance(quote, str):
+            return True
+        asks = payload["asks_for_more"] or bool(re.search(r"[?？]", reply)) or bool(_FOLLOW_UP_REQUEST.search(reply))
+        if not asks:
+            return False
+        permission = allow_question and bool(quote.strip()) and quote.strip() in req.user_message
+        return not permission or len(re.findall(r"[?？]", reply)) > 1
 
     @staticmethod
     def _clean_reply(raw_reply: object) -> str | None:

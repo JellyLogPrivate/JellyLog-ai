@@ -31,11 +31,13 @@ class FakeOllamaClient:
                     "content": json.dumps(
                         {
                             "intent": "continuation",
-                            "evidence": [request["conversation"][-1]["content"]],
+                            "evidence": [request.get("user_message", "합성 대화")],
                             "missing_context": [],
                             "inference_risk": "low",
                             "reply": self.content,
                             "input_status": "understood",
+                            "asks_for_more": False,
+                            "question_request_quote": "",
                         },
                         ensure_ascii=False,
                     )
@@ -85,15 +87,15 @@ class ConversationServiceTests(unittest.TestCase):
 
         class RepeatingClient(FakeOllamaClient):
             async def chat(self, **kwargs):
-                if kwargs.get("format") is None:
+                if '"candidate_reply"' in kwargs["messages"][1]["content"]:
                     self.calls.append(kwargs)
-                    return {"message": {"content": "어떤 음악을 들었어?"}}
+                    return {"message": {"content": json.dumps({"input_status": "understood", "asks_for_more": False, "question_request_quote": "", "reply": "음악을 들으며 편안해졌구나."})}}
                 return await super().chat(**kwargs)
 
         client = RepeatingClient(previous)
         service = ConversationService(client, asyncio.Semaphore(1))
         result = asyncio.run(service.generate_reply(self._request()))
-        self.assertEqual(result.reply, "어떤 음악을 들었어?")
+        self.assertEqual(result.reply, "음악을 들으며 편안해졌구나.")
         self.assertEqual(result.generation_mode, "llm")
         self.assertIn(previous, client.calls[1]["messages"][1]["content"])
         self.assertEqual(client.calls[0]["options"]["thinking_budget"], 0)
@@ -195,8 +197,10 @@ class ConversationServiceTests(unittest.TestCase):
                                 "evidence": ["사용자가 밥먹었다고 말함"],
                                 "missing_context": [],
                                 "inference_risk": "low",
-                                "reply": "밥을 먹었다는 말이 반갑게 들려. 오늘 식사는 어땠어?",
+                                "reply": "밥 먹었구나.",
                                 "input_status": "understood",
+                                "asks_for_more": False,
+                                "question_request_quote": "",
                             },
                             ensure_ascii=False,
                         )
@@ -208,7 +212,7 @@ class ConversationServiceTests(unittest.TestCase):
 
         result = asyncio.run(service.generate_reply(self._request(user_message="밥먹었어")))
 
-        self.assertEqual(result.reply, "밥을 먹었다는 말이 반갑게 들려. 오늘 식사는 어땠어?")
+        self.assertEqual(result.reply, "밥 먹었구나.")
         self.assertEqual(result.generation_mode, "llm")
         self.assertEqual(len(client.calls), 2)
 
@@ -231,6 +235,8 @@ class ConversationServiceTests(unittest.TestCase):
                                 "inference_risk": "low",
                                 "reply": "음악을 들으며 조금 편안해졌구나.",
                                 "input_status": "understood",
+                                "asks_for_more": False,
+                                "question_request_quote": "",
                             },
                             ensure_ascii=False,
                         )
@@ -253,7 +259,7 @@ class ConversationServiceTests(unittest.TestCase):
                     "message": {
                         "content": (
                             "```json\n"
-                            '{"input_status":"understood","reply":"밥을 챙겨 먹었다니 다행이야. 오늘 식사는 어땠어?"}'
+                            '{"input_status":"understood","asks_for_more":false,"question_request_quote":"","reply":"밥 먹었구나."}'
                             "\n```"
                         )
                     }
@@ -267,15 +273,15 @@ class ConversationServiceTests(unittest.TestCase):
         result = asyncio.run(service.generate_reply(self._request(user_message="밥먹었어")))
 
         self.assertEqual(result.generation_mode, "llm")
-        self.assertEqual(result.reply, "밥을 챙겨 먹었다니 다행이야. 오늘 식사는 어땠어?")
+        self.assertEqual(result.reply, "밥 먹었구나.")
 
     def test_assistant_call_can_use_high_reasoning_without_over_inference(self) -> None:
-        client = FakeOllamaClient("응, 듣고 있어. 무슨 이야기부터 해볼까?")
+        client = FakeOllamaClient("응, 듣고 있어.")
         service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
 
         result = asyncio.run(service.generate_reply(self._request(messages=[], user_message="제제야")))
 
-        self.assertEqual(result.reply, "응, 듣고 있어. 무슨 이야기부터 해볼까?")
+        self.assertEqual(result.reply, "응, 듣고 있어.")
         self.assertEqual(result.generation_mode, "llm")
         self.assertEqual(client.calls[0]["options"]["temperature"], 0.7)
 
@@ -286,7 +292,7 @@ class ConversationServiceTests(unittest.TestCase):
 
             async def chat(self, **kwargs):
                 self.calls.append(kwargs)
-                if kwargs.get("format") is not None:
+                if '"candidate_reply"' not in kwargs["messages"][1]["content"]:
                     return {
                         "message": {
                             "content": json.dumps(
@@ -297,12 +303,14 @@ class ConversationServiceTests(unittest.TestCase):
                                     "inference_risk": "low",
                                     "reply": "집에 오자마자 밥부터",
                                     "input_status": "understood",
+                                    "asks_for_more": False,
+                                    "question_request_quote": "",
                                 },
                                 ensure_ascii=False,
                             )
                         }
                     }
-                return {"message": {"content": "집에 오자마자 밥부터 챙겼구나."}}
+                return {"message": {"content": json.dumps({"input_status": "understood", "asks_for_more": False, "question_request_quote": "", "reply": "집에 오자마자 밥부터 챙겼구나."})}}
 
         client = RepairClient()
         service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
