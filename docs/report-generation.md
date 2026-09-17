@@ -6,6 +6,9 @@
 
 ## 문헌 참고 메타데이터
 
+- 근거 부족 시 내부 `analysis`·`narrative`에 `null`을 허용함. Gemini에 전달하는 JSON Schema에서도 nullable 대안을 유지하며 필드 설명을 전달함. 없는 연구 연결이나 공감 문단을 필수값처럼 채우게 하지 않음.
+- 감정 강도에 문자열·불리언을 숫자로 자동 변환하지 않음. 잘못된 모델 출력은 검증 실패로 처리함. 부정 표현, 타인의 감정, 가정, 기록 속 변화·혼합 감정을 구분하도록 프롬프트를 보강함. 실제 해석 정확도 향상은 별도 평가가 필요함.
+
 - 응답에 `data.methodology` 추가함. `version=research-informed-reflection-v1`, `clinical_validation=not_validated`, `standardized_assessment=not_administered`임. 참고 문헌과 적용 범위·한계는 서버에 고정되어 있으며 모델이 생성하지 않음.
 - `report.opening_evidence_entry_ids`는 검토를 통과한 AI 도입 문단의 근거 ID임. 서버 집계 문단·안전 안내는 빈 배열임.
 - 모델의 사실·안전·공감·혼합 표현 보존·기록 범위·측정 한계·연구 근거 검토가 하나라도 누락되거나 true가 아니면 공감 문단을 버리고 검증된 집계/발췌를 유지함. 모델 판정 자체도 오류 가능성이 있음.

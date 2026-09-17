@@ -162,7 +162,9 @@ class GeminiAsyncClientTests(unittest.TestCase):
 
         self.assertEqual(simplified["properties"]["score"], {"type": "number"})
         self.assertEqual(simplified["properties"]["note"], {"type": "string"})
-        self.assertEqual(simplified["properties"]["optional"], {"type": "string"})
+        self.assertEqual(simplified["properties"]["optional"], {
+            "anyOf": [{"type": "string"}, {"type": "null"}],
+        })
         self.assertNotIn("additionalProperties", simplified)
 
 

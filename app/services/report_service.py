@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from app.clients.gemini_client import LlmClient
 from app.core.config import settings
 from app.core.llm_deadline import remaining_timeout, start_deadline
+from app.core.llm_errors import log_llm_failure
 from app.core.prompts import SYSTEM_EMOTION_ANALYSIS_PROMPT, SYSTEM_REPORT_NARRATIVE_PROMPT, SYSTEM_REPORT_NARRATIVE_REVIEW_PROMPT
 from app.schemas.report_schema import (
     EmotionAnalysisData,
@@ -336,8 +337,8 @@ class ReportService:
                 "Emotion analysis LLM attempt %d exceeded the queue or response timeout.",
                 attempt,
             )
-        except Exception:
-            logger.exception("Emotion analysis LLM attempt %d failed.", attempt)
+        except Exception as error:
+            log_llm_failure(logger, "Emotion analysis LLM", attempt, error)
         finally:
             if acquired:
                 self._semaphore.release()
@@ -483,8 +484,8 @@ class ReportService:
                 "Report LLM attempt %d exceeded the queue or response timeout.",
                 attempt,
             )
-        except Exception:
-            logger.exception("Report LLM attempt %d failed.", attempt)
+        except Exception as error:
+            log_llm_failure(logger, "Report LLM", attempt, error)
         finally:
             if acquired:
                 self._semaphore.release()
