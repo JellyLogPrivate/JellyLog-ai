@@ -11,3 +11,5 @@ venv/
 !.env.example
 
 training/
+
+output/evals/
