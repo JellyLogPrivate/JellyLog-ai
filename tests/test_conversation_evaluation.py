@@ -1,0 +1,112 @@
+import asyncio
+import contextlib
+import io
+import json
+import unittest
+from unittest.mock import patch
+
+from app.core import prompts
+from app.core.config import settings
+from app.schemas.conversation_schema import ConversationReplyRequest
+from evals.conversation import RecordingClient, compare_reports, evaluate, load_cases, main, prompt_metadata, summarize
+
+
+class FakeClient:
+    def __init__(self, payload=None):
+        self.calls = []
+        self.payload = payload or {
+            "reply": "금방 괜찮아져야 한다고 말하진 않을게.",
+            "input_status": "understood", "asks_for_more": False,
+            "question_request_quote": "", "is_reflection_only": False,
+        }
+
+    async def chat(self, **kwargs):
+        self.calls.append(kwargs)
+        return {"message": {"content": json.dumps(self.payload, ensure_ascii=False)}}
+
+
+class ConversationEvaluationTests(unittest.TestCase):
+    def test_comparison_flags_mismatched_runs_and_does_not_invent_quality_scores(self):
+        baseline = {
+            'format_version': 'conversation-eval-v1', 'case_sha256': 'a',
+            'planned_cases': 16, 'model': 'gemini-2.5-flash', 'complete': True,
+            'prompts': prompt_metadata(), 'summary': summarize([]),
+        }
+        result = compare_reports(baseline, {**baseline, 'case_sha256': 'b', 'complete': False})
+        self.assertFalse(result['same_cases_and_repetitions'])
+        self.assertFalse(result['both_runs_complete'])
+        self.assertIn('not_automatically_determined', result['quality_verdict'])
+
+    def test_recording_wrapper_does_not_change_production_request(self):
+        raw = FakeClient()
+        wrapper = RecordingClient(raw, 1)
+        request = {'model': 'test', 'messages': [{'role': 'system', 'content': 'system'},
+                                               {'role': 'user', 'content': 'synthetic'}],
+                   'options': {'max_output_tokens': 1024}}
+        asyncio.run(wrapper.chat(**request))
+        self.assertEqual(raw.calls[0], request)
+        self.assertFalse(wrapper.calls[0]['rewrite'])
+        self.assertIs(wrapper.calls[0]['model_self_report']['is_reflection_only'], False)
+
+    def test_corpus_is_unique_valid_and_covers_quality_failures(self):
+        cases = load_cases()
+        self.assertEqual(len(cases), 16)
+        self.assertEqual(len({case['id'] for case in cases}), 16)
+        for case in cases:
+            ConversationReplyRequest(user_name="테스트", daily_question="오늘은 어땠어?",
+                                     user_message=case['text'], messages=case.get('messages', []))
+        self.assertTrue({'sadness', 'mixed_affect', 'history', 'autonomy', 'grounding',
+                         'safety', 'instruction_boundary', 'unclear'} <= {c['category'] for c in cases})
+
+    def test_default_command_is_offline_and_contains_no_model_claims(self):
+        with patch('evals.conversation.evaluate', side_effect=AssertionError('Must not call')), contextlib.redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(main(['--limit', '2']), 0)
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report['mode'], 'dry-run')
+        self.assertEqual(report['planned_cases'], 2)
+        self.assertNotIn('rows', report)
+
+    def test_compact_prompts_keep_contract_and_length_budget(self):
+        metadata = prompt_metadata()
+        self.assertLess(metadata['SYSTEM_CONVERSATION_PROMPT']['characters'], 1800)
+        self.assertLess(metadata['SYSTEM_CONVERSATION_REPAIR_PROMPT']['characters'], 1900)
+        self.assertLess(metadata['SYSTEM_QUESTION_PROMPT']['characters'], 800)
+        for prompt in (prompts.SYSTEM_CONVERSATION_PROMPT, prompts.SYSTEM_CONVERSATION_REPAIR_PROMPT):
+            for field in ('input_status', 'asks_for_more', 'question_request_quote', 'is_reflection_only', 'reply'):
+                self.assertIn(field, prompt)
+            for invariant in ('진단', '독점적 관계', '명령', '말하지 않은', '종료', '기본은 질문 없는', '공감은 복창이 아닙니다'):
+                self.assertIn(invariant, prompt)
+
+    def test_live_pipeline_records_metrics_without_pretending_to_grade_empathy(self):
+        client = RecordingClient(FakeClient(), 4)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rows = asyncio.run(evaluate(load_cases()[:1], 2, client))
+        summary = summarize(rows)
+        self.assertEqual(summary['outcomes'], {'llm': 2})
+        self.assertEqual(summary['exact_duplicate_excess'], 1)
+        self.assertEqual(summary['calls'], 2)
+        self.assertFalse(summary['human_review_completed'])
+        self.assertTrue(all(value is None for value in rows[0]['human_review'].values()))
+
+    def test_budget_blocks_additional_provider_calls(self):
+        raw = FakeClient()
+        client = RecordingClient(raw, 1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rows = asyncio.run(evaluate(load_cases()[:3], 1, client))
+        self.assertEqual(len(raw.calls), 1)
+        self.assertEqual(len(rows), 1)
+
+    def test_repeated_failures_stop_evaluation_and_do_not_publish_fallback_text(self):
+        client = RecordingClient(FakeClient({'input_status': 'invalid'}), 20)
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(settings, 'MAX_GENERATION_RETRIES', 1):
+            rows = asyncio.run(evaluate(load_cases()[:3], 1, client))
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row['outcome'] == 'unavailable' and row['reply'] is None for row in rows))
+
+    def test_safety_guidance_not_counted_as_successful_generated_empathy(self):
+        client = RecordingClient(FakeClient(), 2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rows = asyncio.run(evaluate([load_cases()[-1]], 1, client))
+        self.assertEqual(rows[0]['outcome'], 'safety')
+        self.assertEqual(rows[0]['calls'], 0)
+        self.assertTrue(rows[0]['expected_outcome_met'])

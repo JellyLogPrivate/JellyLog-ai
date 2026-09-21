@@ -193,14 +193,15 @@ class ConversationService:
                 continue
             follow_up_violation = self._question_policy_violation(raw_reply, reply, req)
             reflection_only = self._needs_empathic_rewrite(raw_reply)
-            if (
-                not self._is_complete_reply(reply)
-                or self._repeats_history(reply, req)
-                or follow_up_violation
-                or reflection_only
-            ):
+            rewrite_reasons = [reason for invalid, reason in (
+                (not self._is_complete_reply(reply), "문장이 완결되지 않음"),
+                (self._repeats_history(reply, req), "이전 AI 답변과 동일함"),
+                (follow_up_violation, "허용되지 않은 질문·추가 설명 요구 또는 판단 필드 오류"),
+                (reflection_only, "단순 복창이거나 복창 여부 판단 필드 오류"),
+            ) if invalid]
+            if rewrite_reasons:
                 logger.warning("Conversation LLM attempt %d needs a rewrite follow_up_violation=%s reflection_only=%s.", attempt, follow_up_violation, reflection_only)
-                reply = await self._repair_reply(req, reply, attempt, deadline)
+                reply = await self._repair_reply(req, reply, attempt, deadline, rewrite_reasons)
                 if (
                     reply is None
                     or not self._is_complete_reply(reply)
@@ -307,6 +308,7 @@ class ConversationService:
         candidate_reply: str,
         attempt: int,
         deadline: float,
+        rewrite_reasons: list[str],
     ) -> str | None:
         repair_prompt = json.dumps(
             {
@@ -314,7 +316,8 @@ class ConversationService:
                 "user_message": req.user_message,
                 "messages": [message.model_dump() for message in req.messages],
                 "candidate_reply": candidate_reply,
-                "rewrite_instruction": "이전 AI 답변이나 사용자 말을 단순히 바꿔 읽지 말고, 이번 말에 맞는 다정한 반응을 담으세요. 이유를 모르더라도 감정을 존중할 수 있습니다. 질문, 더 자세한 설명 요청, 대화 유도 없이 1~2문장으로 끝내세요. 말하지 않은 감정·사건·노력은 추측하지 말고 완결된 문장으로 작성하세요.",
+                "rewrite_reasons": rewrite_reasons,
+                "rewrite_instruction": "지적된 문제를 고치고 이번 말에 맞는 다정한 반응을 작성하세요. 질문, 더 자세한 설명 요청 없이 완결된 문장으로 끝내세요.",
             },
             ensure_ascii=False,
             separators=(",", ":"),

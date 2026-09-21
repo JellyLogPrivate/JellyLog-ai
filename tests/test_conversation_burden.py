@@ -55,6 +55,8 @@ class ConversationBurdenTests(unittest.TestCase):
                 self.assertEqual(result.generation_mode, "llm")
                 self.assertEqual(len(client.calls), 2)
                 self.assertIn("다정한 반응", client.calls[1]["messages"][1]["content"])
+                rewrite_data = json.loads(client.calls[1]["messages"][1]["content"])
+                self.assertEqual(rewrite_data['rewrite_reasons'], ["단순 복창이거나 복창 여부 판단 필드 오류"])
 
     def test_empathy_self_check_is_required_and_strict(self):
         for value in (None, "false", 0):

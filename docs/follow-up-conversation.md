@@ -2,6 +2,8 @@
 
 질문에 답한 뒤 사용자가 더 이야기하고 싶을 때 사용하는 API임. AI 서버는 대화 내용을 저장하지 않음. 일반 서버가 `conversation_id`별 최근 대화 이력을 보관하고 매 요청마다 전달해야 함.
 
+프롬프트는 `conversation-compact-v1`로 통합·축약함. 실제 응답의 공감·반복·근거 충실성은 [대화 품질 평가](conversation-quality-evaluation.md)의 합성 사례와 사람 평가 기준으로 확인함.
+
 ## 첫 응답 요청
 
 ```http
