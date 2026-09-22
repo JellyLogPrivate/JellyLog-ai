@@ -10,8 +10,8 @@ from typing import Literal
 
 from app.clients.gemini_client import LlmClient
 from app.core.config import settings
-from app.core.llm_deadline import remaining_timeout, start_deadline
-from app.core.llm_errors import log_llm_failure
+from app.core.llm_deadline import start_deadline
+from app.core.llm_call import call_llm
 from app.core.prompts import (
     SYSTEM_CONVERSATION_PROMPT,
     SYSTEM_CONVERSATION_REPAIR_PROMPT,
@@ -257,50 +257,26 @@ class ConversationService:
         format: dict[str, object] | None = None,
         operation: str = "Conversation LLM",
     ) -> str | None:
-        acquired = False
-        try:
-            queue_timeout = remaining_timeout(
-                deadline, settings.LLM_QUEUE_TIMEOUT_SECONDS
-            )
-            if queue_timeout is None:
-                logger.warning("%s attempt %d skipped because the request budget expired.", operation, attempt)
-                return None
-            await asyncio.wait_for(
-                self._semaphore.acquire(), timeout=queue_timeout
-            )
-            acquired = True
-            response_timeout = remaining_timeout(deadline, settings.GEMINI_TIMEOUT_SECONDS)
-            if response_timeout is None:
-                logger.warning("%s attempt %d skipped because the request budget expired.", operation, attempt)
-                return None
-            response = await asyncio.wait_for(
-                self._client.chat(
-                    model=settings.GEMINI_MODEL,
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    options={
-                        "thinking_budget": 0,
-                        **(options or {
-                            "temperature": 0.7,
-                            "top_p": 0.9,
-                            "max_output_tokens": 768,
-                        }),
-                    },
-                    format=format,
-                ),
-                timeout=response_timeout,
-            )
-            return response["message"]["content"].strip()
-        except asyncio.TimeoutError:
-            logger.warning("%s attempt %d exceeded the queue or response timeout.", operation, attempt)
-        except Exception as error:
-            log_llm_failure(logger, operation, attempt, error)
-        finally:
-            if acquired:
-                self._semaphore.release()
-        return None
+        return await call_llm(
+            client=self._client,
+            semaphore=self._semaphore,
+            model=settings.GEMINI_MODEL,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            options={
+                "thinking_budget": 0,
+                **(options or {"temperature": 0.7, "top_p": 0.9, "max_output_tokens": 768}),
+            },
+            format=format,
+            deadline=deadline,
+            queue_timeout_seconds=settings.LLM_QUEUE_TIMEOUT_SECONDS,
+            response_timeout_seconds=settings.GEMINI_TIMEOUT_SECONDS,
+            logger=logger,
+            operation=operation,
+            attempt=attempt,
+        )
 
     async def _repair_reply(
         self,
@@ -340,6 +316,7 @@ class ConversationService:
         reply = self._extract_structured_reply(raw_repair)
         if (
             reply is None
+            or reply == _UNCLEAR_REPLY
             or self._question_policy_violation(raw_repair, reply, req, allow_question=False)
             or self._needs_empathic_rewrite(raw_repair)
         ):
