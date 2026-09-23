@@ -146,6 +146,13 @@ class ConversationBurdenTests(unittest.TestCase):
         self.assertEqual(result.generation_mode, "fallback")
         self.assertNotIn("?", result.reply)
 
+    def test_repair_cannot_turn_an_understood_message_into_successful_unclear_guidance(self):
+        client = Client(draft("밥부터"), draft("알 수 없어.", status="unclear"))
+        with patch.object(settings, "MAX_GENERATION_RETRIES", 1):
+            result = self.generate(client, self.request("밥 먹었어"))
+        self.assertEqual(result.generation_mode, "fallback")
+        self.assertFalse(result.is_input_guidance)
+
     def test_missing_or_string_policy_flags_fail_closed(self):
         for flag in (None, "false", 0):
             with self.subTest(flag=flag):
