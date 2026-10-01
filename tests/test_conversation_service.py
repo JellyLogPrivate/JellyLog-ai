@@ -6,6 +6,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
+from app.core.llm_deadline import start_deadline
 from app.main import app
 from app.schemas.conversation_schema import ConversationReplyRequest
 from app.services.conversation_service import ConversationService
@@ -287,6 +288,21 @@ class ConversationServiceTests(unittest.TestCase):
         self.assertEqual(result.reply, "응, 듣고 있어.")
         self.assertEqual(result.generation_mode, "llm")
         self.assertEqual(client.calls[0]["options"]["temperature"], 0.7)
+
+    def test_conversation_thinking_budget_cannot_be_overridden_by_options(self) -> None:
+        client = FakeOllamaClient("응, 듣고 있어.")
+        service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
+
+        async def invoke() -> None:
+            await service._call_llm(
+                "합성 요청", 1, deadline=start_deadline(1),
+                options={"temperature": 0.5, "thinking_budget": 1024},
+            )
+
+        asyncio.run(invoke())
+
+        self.assertEqual(client.calls[0]["options"]["temperature"], 0.5)
+        self.assertEqual(client.calls[0]["options"]["thinking_budget"], 0)
 
     def test_incomplete_structured_reply_is_rewritten_before_returning(self) -> None:
         class RepairClient:

@@ -158,26 +158,14 @@ class GeminiAsyncClient:
                 thinking_budget=options["thinking_budget"],
             )
 
-        response = await self._get_async_client().models.generate_content(
+        content = await self._generate(
             model=model,
             contents=contents,
             config=types.GenerateContentConfig(
                 **{key: value for key, value in config.items() if value is not None}
             ),
         )
-        candidates = getattr(response, "candidates", None)
-        finish_reason = getattr(candidates[0], "finish_reason", None) if candidates else None
-        finish_reason = getattr(finish_reason, "value", finish_reason)
-        usage = getattr(response, "usage_metadata", None)
-        logger.info(
-            "Gemini response model=%s finish_reason=%s output_tokens=%s thinking_tokens=%s",
-            model, finish_reason,
-            getattr(usage, "candidates_token_count", None),
-            getattr(usage, "thoughts_token_count", None),
-        )
-        if finish_reason is not None and finish_reason != "STOP":
-            raise RuntimeError(f"Gemini response rejected: finish_reason={finish_reason}")
-        return {"message": {"content": self._response_content(response)}}
+        return {"message": {"content": content}}
 
     async def aclose(self) -> None:
         async_client = self._async_client
@@ -203,18 +191,39 @@ class GeminiAsyncClient:
         }
         if model.removeprefix("models/") in {"gemini-2.5-flash", "gemini-2.5-flash-lite"}:
             config["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-        response = await self._get_async_client().models.generate_content(
+        return await self._generate(
             model=model,
             contents=[types.Content(role="user", parts=[
                 types.Part.from_text(text="이 음성을 원래 언어 그대로 전사하세요."),
                 types.Part.from_bytes(data=audio, mime_type="audio/wav"),
             ])],
             config=types.GenerateContentConfig(**config),
+            require_finish_reason=True,
+        )
+
+    async def _generate(
+        self,
+        *,
+        model: str,
+        contents: list[types.Content],
+        config: types.GenerateContentConfig,
+        require_finish_reason: bool = False,
+    ) -> str:
+        response = await self._get_async_client().models.generate_content(
+            model=model, contents=contents, config=config,
         )
         candidates = getattr(response, "candidates", None)
         reason = getattr(candidates[0], "finish_reason", None) if candidates else None
         reason = getattr(reason, "value", reason)
-        logger.info("Gemini transcription finish_reason=%s", reason)
-        if reason != "STOP":
+        usage = getattr(response, "usage_metadata", None)
+        logger.info(
+            "Gemini response model=%s finish_reason=%s output_tokens=%s thinking_tokens=%s",
+            model, reason,
+            getattr(usage, "candidates_token_count", None),
+            getattr(usage, "thoughts_token_count", None),
+        )
+        if reason is not None and reason != "STOP":
+            raise RuntimeError(f"Gemini response rejected: finish_reason={reason}")
+        if require_finish_reason and reason is None:
             raise RuntimeError("Gemini transcription was incomplete or blocked")
         return self._response_content(response)

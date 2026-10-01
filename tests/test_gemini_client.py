@@ -44,8 +44,12 @@ class GeminiAsyncClientTests(unittest.TestCase):
         self.assertEqual(part.inline_data.mime_type, 'audio/wav')
         self.assertEqual(part.inline_data.data, b'wav bytes')
         self.assertEqual(call['config'].max_output_tokens, 8192)
+        fake.aio.models.generate_content.assert_awaited_once()
         fake.aio.models.generate_content.return_value.candidates[0].finish_reason = 'MAX_TOKENS'
         with self.assertRaises(RuntimeError):
+            asyncio.run(client.transcribe_audio(model="gemini-2.5-flash", audio=b"wav"))
+        fake.aio.models.generate_content.return_value.candidates = []
+        with self.assertRaisesRegex(RuntimeError, "incomplete or blocked"):
             asyncio.run(client.transcribe_audio(model="gemini-2.5-flash", audio=b"wav"))
 
     def test_maps_messages_and_structured_output_to_gemini_request(self) -> None:

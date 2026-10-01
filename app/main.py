@@ -42,9 +42,10 @@ async def lifespan(app: FastAPI):
     app.state.voice_analysis_semaphore = asyncio.Semaphore(settings.MAX_CONCURRENT_AUDIO_ANALYSES)
     app.state.voice_transcription_service = VoiceTranscriptionService(client, llm_semaphore)
 
-    yield
-
-    await client.aclose()
+    try:
+        yield
+    finally:
+        await client.aclose()
 
 
 app = FastAPI(title=settings.PROJECT_NAME, version=settings.VERSION, lifespan=lifespan)
