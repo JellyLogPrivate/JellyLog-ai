@@ -266,8 +266,8 @@ class ConversationService:
                 {"role": "user", "content": user_prompt},
             ],
             options={
-                "thinking_budget": 0,
                 **(options or {"temperature": 0.7, "top_p": 0.9, "max_output_tokens": 768}),
+                "thinking_budget": 0,
             },
             format=format,
             deadline=deadline,
