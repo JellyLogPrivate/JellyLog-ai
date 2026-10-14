@@ -15,43 +15,60 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    if: >-
+      github.repository == 'JellyLogPrivate/JellyLog-ai' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: [self-hosted, linux, x64, jellylog-ai-production]
+    timeout-minutes: 20
     environment: production
+    defaults:
+      run:
+        shell: bash
+    env:
+      GIT_TERMINAL_PROMPT: "0"
     steps:
-      - name: Configure SSH
-        env:
-          AWS_HOST: ${{ secrets.AWS_HOST }}
-          AWS_KNOWN_HOSTS: ${{ secrets.AWS_KNOWN_HOSTS }}
-          AWS_SSH_PRIVATE_KEY: ${{ secrets.AWS_SSH_PRIVATE_KEY }}
-        run: |
-          test -n "$AWS_HOST"
-          test -n "$AWS_KNOWN_HOSTS"
-          test -n "$AWS_SSH_PRIVATE_KEY"
-          install -d -m 700 "$HOME/.ssh"
-          printf '%s\n' "$AWS_SSH_PRIVATE_KEY" > "$HOME/.ssh/id_ed25519"
-          chmod 600 "$HOME/.ssh/id_ed25519"
-          printf '%s\n' "$AWS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
-          chmod 600 "$HOME/.ssh/known_hosts"
-
       - name: Pull, install, restart, and verify
-        env:
-          AWS_HOST: ${{ secrets.AWS_HOST }}
-          AWS_USER: ${{ secrets.AWS_USER }}
         run: |
-          test -n "$AWS_HOST"
-          test -n "$AWS_USER"
-          ssh -i "$HOME/.ssh/id_ed25519" -o BatchMode=yes -o StrictHostKeyChecking=yes "$AWS_USER@$AWS_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
+          if [ "$(id -un)" != ubuntu ]; then
+            echo "::error::Install the deployment runner service as ubuntu."
+            exit 1
+          fi
+          for command in git flock curl; do
+            command -v "$command" > /dev/null
+          done
+          install -d -m 700 /home/ubuntu/.cache/jellylog-deploy
+          exec 9>/home/ubuntu/.cache/jellylog-deploy/deploy.lock
+          if ! flock -w 300 9; then
+            echo "::error::Another JellyLog deployment still holds the shared lock."
+            exit 1
+          fi
           cd /opt/jellylog-ai-server
-          GIT_SSH_COMMAND='ssh -i /home/ubuntu/.ssh/jellylog-ai-git -o IdentitiesOnly=yes' git pull --ff-only origin main
+          if [ "$(git branch --show-current)" != main ]; then
+            echo "::error::The EC2 checkout must be on main."
+            exit 1
+          fi
+          if ! git diff --quiet || ! git diff --cached --quiet; then
+            echo "::error::Tracked files changed on EC2. Preserve and resolve them before deploying."
+            git status --short
+            exit 1
+          fi
+          test -r /home/ubuntu/.ssh/jellylog-ai-git
+          GIT_SSH_COMMAND='ssh -i /home/ubuntu/.ssh/jellylog-ai-git -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15' git pull --ff-only origin main
+          printf 'Deploying commit: '
+          git rev-parse --short HEAD
+          test -x venv/bin/pip
           venv/bin/pip install --disable-pip-version-check -r requirements.txt
-          sudo systemctl restart jellylog-ai
-          sudo systemctl is-active --quiet jellylog-ai
-          for attempt in $(seq 1 15); do
-            if curl --fail --silent http://127.0.0.1:8000/ > /dev/null; then
+          sudo -n systemctl restart jellylog-ai
+          for attempt in $(seq 1 30); do
+            if sudo -n systemctl is-active --quiet jellylog-ai && \
+              curl --fail --silent --max-time 3 http://127.0.0.1:8000/ > /dev/null; then
+              echo "Deployment and HTTP health check succeeded."
               exit 0
             fi
-            sleep 1
+            sleep 2
           done
+          sudo -n systemctl status jellylog-ai --no-pager --lines=0 || true
+          echo "::error::Service did not become ready. Check journalctl on EC2."
           exit 1
-          REMOTE
