@@ -4,7 +4,7 @@ import re
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator, model_validator
 
 from app.schemas.voice_schema import VoiceAnalysisData
 
@@ -81,13 +81,38 @@ class VoiceBaseline(ReportSchema):
     median_silence_ratio: float | None = Field(default=None, ge=0, le=1)
     median_speaking_rate_words_per_second: float | None = Field(default=None, ge=0, le=10)
     median_long_pause_count: float | None = Field(default=None, ge=0, le=10_000)
+    median_pitch_hz: FiniteFloat | None = Field(default=None, ge=50, le=500)
+    median_average_loudness_dbfs: FiniteFloat | None = Field(default=None, ge=-96, le=0)
+    median_speaking_rate_eojeol_per_second: FiniteFloat | None = Field(default=None, ge=0, le=10)
+    days_with_samples: int | None = Field(default=None, ge=0, le=60)
+    window_start_date: date | None = None
+    window_end_date: date | None = None
+    metric_sample_counts: dict[Literal[
+        "silence_ratio", "speaking_rate_words_per_second", "speaking_rate_eojeol_per_second",
+        "long_pause_count", "pitch_median_hz", "average_loudness_dbfs",
+    ], int] | None = None
+
+    @model_validator(mode="after")
+    def validate_sample_counts(self) -> "VoiceBaseline":
+        if self.days_with_samples is not None and self.days_with_samples > self.good_sample_count:
+            raise ValueError("기준선 기록일은 표본 수보다 많을 수 없습니다.")
+        if self.metric_sample_counts is not None and any(
+            count < 0 or count > self.good_sample_count for count in self.metric_sample_counts.values()
+        ):
+            raise ValueError("지표 표본 수는 기준선 표본 수 이하여야 합니다.")
+        if (self.window_start_date is None) != (self.window_end_date is None):
+            raise ValueError("기준선 기간 시작일과 종료일은 함께 필요합니다.")
+        if self.window_start_date is not None and self.window_end_date is not None:
+            if not 0 <= (self.window_end_date - self.window_start_date).days < 90:
+                raise ValueError("기준선 기간은 1~90일이어야 합니다.")
+        return self
 
 
 class ReportComparison(ReportSchema):
 
     period_label: str = Field(min_length=1, max_length=50)
     entry_count: int = Field(ge=0, le=60)
-    days_with_entries: int = Field(ge=0, le=31)
+    days_with_entries: int = Field(ge=0, le=90)
     average_mood: float | None = Field(default=None, ge=1, le=5)
     average_energy: float | None = Field(default=None, ge=1, le=5)
     voice_baseline: VoiceBaseline | None = None
@@ -148,6 +173,9 @@ class ReportGenerateRequest(ReportSchema):
 
     @model_validator(mode="after")
     def validate_entries(self) -> "ReportGenerateRequest":
+        baseline = self.comparison.voice_baseline if self.comparison else None
+        if baseline and baseline.window_end_date and baseline.window_end_date >= self.period.start_date:
+            raise ValueError("음성 기준선은 요청 기간보다 이전 기록만 사용해야 합니다.")
         if not self.entries and self.self_check_context is None:
             raise ValueError("entries 또는 self_check_context 중 하나가 필요합니다.")
 
@@ -284,6 +312,18 @@ class VoiceReportMetrics(ReportSchema):
     median_speaking_rate_words_per_second: float | None = Field(default=None, ge=0, le=10)
     median_long_pause_count: float | None = Field(default=None, ge=0, le=10_000)
     median_pitch_hz: float | None = Field(default=None, ge=50, le=500)
+    median_average_loudness_dbfs: FiniteFloat | None = Field(default=None, ge=-96, le=0)
+    median_speaking_rate_eojeol_per_second: FiniteFloat | None = Field(default=None, ge=0, le=10)
+
+
+class VoiceMetricComparison(ReportSchema):
+    metric: str
+    unit: str
+    current: FiniteFloat
+    baseline: FiniteFloat
+    difference: FiniteFloat
+    current_sample_count: int = Field(ge=3, le=60)
+    baseline_sample_count: int = Field(ge=3, le=60)
 
 
 class VoiceReportObservation(ReportSchema):
@@ -292,6 +332,7 @@ class VoiceReportObservation(ReportSchema):
     metrics: VoiceReportMetrics
     summary: str = Field(min_length=1, max_length=500)
     limitations: list[str]
+    comparisons: list[VoiceMetricComparison] = Field(default_factory=list, max_length=6)
 
 
 class ReportObservation(ReportSchema):
