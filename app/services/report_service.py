@@ -27,6 +27,7 @@ from app.schemas.report_schema import (
     SupportResource,
     VoiceReportMetrics,
     VoiceReportObservation,
+    VoiceMetricComparison,
 )
 from app.services.safety import SafetySignal, compact_text, detect_safety_signal
 from app.services.record_evidence import source_sentences
@@ -508,9 +509,18 @@ class ReportService:
         )
 
     def _build_voice_observation(self, req: ReportGenerateRequest) -> VoiceReportObservation:
+        baseline = req.comparison.voice_baseline if req.comparison else None
+        seen_days = set()
+        selected_entries = []
+        for entry in req.entries:
+            if baseline is not None and baseline.days_with_samples is not None:
+                if entry.voice_analysis is None or entry.voice_analysis.quality != "good" or entry.voice_analysis.analysis_version == "legacy-v1" or entry.date in seen_days:
+                    continue
+                seen_days.add(entry.date)
+            selected_entries.append(entry)
         usable_voice = [
             entry.voice_analysis
-            for entry in req.entries
+            for entry in selected_entries
             if entry.voice_analysis is not None and entry.voice_analysis.quality == "good"
         ]
         silence_ratios = [voice.metrics.silence_ratio for voice in usable_voice]
@@ -519,33 +529,53 @@ class ReportService:
         )
         long_pauses = [voice.metrics.long_pause_count for voice in usable_voice]
         pitch_values = self._present_values(voice.metrics.pitch_median_hz for voice in usable_voice)
+        loudness_values = self._present_values(voice.metrics.average_loudness_dbfs for voice in usable_voice)
+        overall_rates = self._present_values(voice.metrics.speaking_rate_eojeol_per_second for voice in usable_voice)
         metrics = VoiceReportMetrics(
             median_silence_ratio=self._median(silence_ratios, digits=3),
             median_speaking_rate_words_per_second=self._median(speaking_rates, digits=2),
             median_long_pause_count=self._median(long_pauses, digits=1),
             median_pitch_hz=self._median(pitch_values, digits=1),
+            median_average_loudness_dbfs=self._median(loudness_values, digits=2),
+            median_speaking_rate_eojeol_per_second=self._median(overall_rates, digits=2),
         )
 
-        baseline = req.comparison.voice_baseline if req.comparison else None
         versions = {voice.analysis_version for voice in usable_voice}
+        if baseline is not None and baseline.days_with_samples is not None:
+            versions = {entry.voice_analysis.analysis_version for entry in req.entries
+                        if entry.voice_analysis is not None and entry.voice_analysis.quality == "good" and entry.voice_analysis.analysis_version != "legacy-v1"}
         compatible_version = baseline is not None and versions == {baseline.analysis_version}
-        comparison_available = bool(
+        eligible = bool(
             len(usable_voice) >= 3
             and baseline is not None
             and compatible_version
             and baseline.good_sample_count >= 3
-            and (
-                (metrics.median_silence_ratio is not None and baseline.median_silence_ratio is not None)
-                or (
-                    metrics.median_speaking_rate_words_per_second is not None
-                    and baseline.median_speaking_rate_words_per_second is not None
-                )
-                or (
-                    metrics.median_long_pause_count is not None
-                    and baseline.median_long_pause_count is not None
-                )
-            )
+            and (baseline.days_with_samples is None or (
+                baseline.days_with_samples >= 3 and
+                len({entry.date for entry in req.entries if entry.voice_analysis is not None and entry.voice_analysis.quality == "good"}) >= 3
+            ))
         )
+        comparisons: list[VoiceMetricComparison] = []
+        if eligible and baseline is not None:
+            for name, field, unit in (
+                ("silence_ratio", "median_silence_ratio", "ratio"),
+                ("speaking_rate_words_per_second", "median_speaking_rate_words_per_second", "eojeol/s"),
+                ("speaking_rate_eojeol_per_second", "median_speaking_rate_eojeol_per_second", "eojeol/s"),
+                ("long_pause_count", "median_long_pause_count", "count/recording"),
+                ("pitch_median_hz", "median_pitch_hz", "Hz"),
+                ("average_loudness_dbfs", "median_average_loudness_dbfs", "dBFS"),
+            ):
+                values = self._present_values(getattr(voice.metrics, name) for voice in usable_voice)
+                count = baseline.metric_sample_counts.get(name, 0) if baseline.metric_sample_counts is not None else baseline.good_sample_count
+                current_value = getattr(metrics, field)
+                baseline_value = getattr(baseline, field)
+                if len(values) >= 3 and count >= 3 and current_value is not None and baseline_value is not None:
+                    comparisons.append(VoiceMetricComparison(
+                        metric=name, unit=unit, current=current_value, baseline=baseline_value,
+                        difference=round(current_value - baseline_value, 3),
+                        current_sample_count=len(values), baseline_sample_count=count,
+                    ))
+        comparison_available = bool(comparisons)
 
         limitations = [
             "음성 지표는 녹음 환경과 개인차의 영향을 받으며, 감정이나 건강 상태를 판단하는 근거가 아닙니다.",
@@ -562,7 +592,7 @@ class ReportService:
                 "기간별 변화를 말하기에는 비슷한 환경의 녹음이 조금 더 필요해요."
             )
         elif comparison_available:
-            summary = self._voice_comparison_summary(metrics, baseline)
+            summary = self._voice_comparison_summary(metrics, baseline, {item.metric for item in comparisons})
         else:
             summary = (
                 f"분석 가능한 음성 기록 {len(usable_voice)}건의 지표를 모았어요. "
@@ -575,6 +605,7 @@ class ReportService:
             metrics=metrics,
             summary=summary,
             limitations=limitations,
+            comparisons=comparisons,
         )
 
     @staticmethod
@@ -588,30 +619,34 @@ class ReportService:
         )
 
     @staticmethod
-    def _voice_comparison_summary(metrics: VoiceReportMetrics, baseline) -> str:
+    def _voice_comparison_summary(metrics: VoiceReportMetrics, baseline, comparable: set[str]) -> str:
         comparisons: list[str] = []
-        if metrics.median_silence_ratio is not None and baseline.median_silence_ratio is not None:
+        if "silence_ratio" in comparable:
             comparisons.append(
                 "녹음 시작·끝을 포함한 비발화 추정 비율 중앙값은 "
                 f"이번 기간 {metrics.median_silence_ratio * 100:.0f}%, "
                 f"이전 기간 {baseline.median_silence_ratio * 100:.0f}%였어요"
             )
-        if (
-            metrics.median_speaking_rate_words_per_second is not None
-            and baseline.median_speaking_rate_words_per_second is not None
-        ):
+        if "speaking_rate_words_per_second" in comparable:
             comparisons.append(
                 "쉼을 제외한 발화 추정 시간 기준 어절 속도 중앙값은 "
                 f"이번 기간 {metrics.median_speaking_rate_words_per_second:.2f}어절/초, "
                 f"이전 기간 {baseline.median_speaking_rate_words_per_second:.2f}어절/초였어요"
             )
-        if metrics.median_long_pause_count is not None and baseline.median_long_pause_count is not None:
+        if "long_pause_count" in comparable:
             comparisons.append(
                 "녹음당 긴 멈춤 횟수 중앙값은 "
                 f"이번 기간 {metrics.median_long_pause_count:.1f}회, "
                 f"이전 기간 {baseline.median_long_pause_count:.1f}회였어요"
             )
-        return ". ".join(comparisons[:2]) + "."
+        for name, field, label, unit in (
+            ("speaking_rate_eojeol_per_second", "median_speaking_rate_eojeol_per_second", "전체 녹음 시간 기준 어절 속도", "어절/초"),
+            ("pitch_median_hz", "median_pitch_hz", "추정 피치 중앙값", "Hz"),
+            ("average_loudness_dbfs", "median_average_loudness_dbfs", "발화 구간 평균 크기 중앙값", "dBFS"),
+        ):
+            if name in comparable:
+                comparisons.append(f"{label}은 이번 기간 {getattr(metrics, field):.2f}{unit}, 이전 기간 {getattr(baseline, field):.2f}{unit}였어요")
+        return ". ".join(comparisons) + "."
 
     def _build_verified_report(
         self, raw_content: str, req: ReportGenerateRequest, coverage: ReportCoverage,

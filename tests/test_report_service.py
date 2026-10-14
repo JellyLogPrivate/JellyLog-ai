@@ -259,6 +259,51 @@ class ReportServiceTests(unittest.TestCase):
         result = service._build_voice_observation(self._request(entries, comparison))
         self.assertFalse(result.comparison_available)
 
+    def test_personal_baseline_compares_all_features_with_per_metric_sample_guards(self) -> None:
+        service = ReportService(client=FakeOllamaClient("{}"), llm_semaphore=asyncio.Semaphore(1))
+        entries = [
+            {"id": f"voice-{i}", "date": f"2026-08-0{i+1}", "text": "합성 테스트",
+             "voice_analysis": {**self._voice_analysis(), "analysis_version": "descriptive-acoustics-v2"}}
+            for i in range(3)
+        ]
+        for entry in entries:
+            entry["voice_analysis"]["metrics"]["speaking_rate_eojeol_per_second"] = 1.6
+        names = ["silence_ratio", "speaking_rate_words_per_second", "speaking_rate_eojeol_per_second",
+                 "long_pause_count", "pitch_median_hz", "average_loudness_dbfs"]
+        comparison = {"period_label": "요청 월 이전 90일", "entry_count": 3, "days_with_entries": 3,
+                      "voice_baseline": {"analysis_version": "descriptive-acoustics-v2", "good_sample_count": 3,
+                         "days_with_samples": 3, "window_start_date": "2026-05-03", "window_end_date": "2026-07-31",
+                         "median_silence_ratio": 0.3, "median_speaking_rate_words_per_second": 2.0,
+                         "median_speaking_rate_eojeol_per_second": 1.5, "median_long_pause_count": 2,
+                         "median_pitch_hz": 170, "median_average_loudness_dbfs": -30,
+                         "metric_sample_counts": {name: 3 for name in names}}}
+        result = service._build_voice_observation(self._request(entries, comparison))
+        self.assertEqual(len(result.comparisons), 6)
+        self.assertTrue(result.comparison_available)
+        self.assertIn("Hz", result.summary)
+        self.assertIn("dBFS", result.summary)
+        self.assertLessEqual(len(result.summary), 500)
+        self.assertEqual(next(item for item in result.comparisons if item.metric == "pitch_median_hz").difference, 15)
+        comparison["voice_baseline"]["metric_sample_counts"]["pitch_median_hz"] = 1
+        result = service._build_voice_observation(self._request(entries, comparison))
+        self.assertNotIn("pitch_median_hz", [item.metric for item in result.comparisons])
+        self.assertNotIn("Hz", result.summary)
+        for entry in entries:
+            entry["date"] = "2026-08-01"
+        self.assertFalse(service._build_voice_observation(self._request(entries, comparison)).comparison_available)
+
+    def test_personal_baseline_schema_rejects_overlapping_window_and_impossible_counts(self) -> None:
+        from pydantic import ValidationError
+        entry = {"id": "entry-1", "date": "2026-08-01", "text": "합성 테스트"}
+        baseline = {"good_sample_count": 3, "window_start_date": "2026-07-01", "window_end_date": "2026-08-01"}
+        comparison = {"period_label": "이전 기간", "entry_count": 3, "days_with_entries": 3, "voice_baseline": baseline}
+        with self.assertRaises(ValidationError):
+            self._request([entry], comparison)
+        baseline["window_end_date"] = "2026-07-31"
+        baseline["metric_sample_counts"] = {"pitch_median_hz": 4}
+        with self.assertRaises(ValidationError):
+            self._request([entry], comparison)
+
     def test_generates_structured_report_from_general_server_records(self) -> None:
         llm_output = json.dumps({"excerpts":[{"text":"회의가 길어져서 퇴근 뒤에 많이 피곤했어요.","evidence_entry_ids":["entry-1"]}]}, ensure_ascii=False)
         client = FakeOllamaClient(llm_output)

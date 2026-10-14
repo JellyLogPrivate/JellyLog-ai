@@ -1,0 +1,12 @@
+{
+  "consent_confirmed": false,
+  "recordings": [
+    {
+      "id": "sample-001",
+      "audio_path": "recording.m4a",
+      "audio_kind": "human_recording",
+      "reference_transcript": "",
+      "reference_metrics": {}
+    }
+  ]
+}
