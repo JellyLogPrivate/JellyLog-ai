@@ -1,3 +1,4 @@
+from conversation_fixtures import with_agreeing_reviews
 import asyncio
 import json
 import unittest
@@ -14,7 +15,8 @@ from app.core.config import settings
 
 def draft(reply, *, asks=False, quote="", status="understood", reflection_only=False):
     return {"input_status": status, "asks_for_more": asks,
-            "question_request_quote": quote, "reply": reply, "is_reflection_only": reflection_only}
+            "question_request_quote": quote, "reply": reply, "is_reflection_only": reflection_only,
+            "needs_direct_answer": False, "has_direct_answer": False}
 
 
 class Client:
@@ -22,6 +24,7 @@ class Client:
         self.outputs = list(outputs)
         self.calls = []
 
+    @with_agreeing_reviews
     async def chat(self, **kwargs):
         self.calls.append(kwargs)
         result = self.outputs[min(len(self.calls) - 1, len(self.outputs) - 1)]
