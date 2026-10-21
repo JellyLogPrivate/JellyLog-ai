@@ -29,6 +29,8 @@ class VoiceAnalysisService:
     LONG_PAUSE_SECONDS = 0.6
     MIN_PITCH_HZ = 75
     MAX_PITCH_HZ = 350
+    MAX_PITCH_SAMPLED_FRAMES = 120
+    MIN_VALID_PITCH_FRAMES = 3
     MAX_SPEAKING_RATE_WORDS_PER_SECOND = MAX_TRANSCRIPT_TOKENS_PER_SECOND
 
     def __init__(
@@ -114,15 +116,16 @@ class VoiceAnalysisService:
         if clipping_ratio > 0.01:
             notes.append("녹음 음량이 너무 커 일부 구간이 잘렸을 수 있습니다.")
 
-        pitch_values = self._estimate_pitch_values(pcm_samples, frame_ranges, speech_flags)
-        pitch_median = round(statistics.median(pitch_values), 1) if pitch_values else None
+        pitch_values, pitch_sampled_count = self._estimate_pitch_values(pcm_samples, frame_ranges, speech_flags)
+        sufficient_pitch = len(pitch_values) >= self.MIN_VALID_PITCH_FRAMES
+        pitch_median = round(statistics.median(pitch_values), 1) if sufficient_pitch else None
         pitch_range = (
             round(self._percentile(pitch_values, 90) - self._percentile(pitch_values, 10), 1)
-            if len(pitch_values) >= 3
+            if sufficient_pitch
             else None
         )
-        if speech_duration >= 0.5 and not pitch_values:
-            notes.append("피치를 추정할 만큼 선명한 발화 구간이 부족합니다.")
+        if speech_duration >= 0.5 and not sufficient_pitch:
+            notes.append("피치를 추정할 수 있는 구간이 부족해 피치 중앙값과 변화폭은 제공하지 않습니다.")
 
         cleaned_transcript = (transcript or "").strip()
         speaking_rate, overall_rate = transcript_rates(cleaned_transcript, speech_duration, duration)
@@ -153,7 +156,10 @@ class VoiceAnalysisService:
                 "long_pause_seconds": self.LONG_PAUSE_SECONDS,
                 "pitch_min_hz": self.MIN_PITCH_HZ,
                 "pitch_max_hz": self.MAX_PITCH_HZ,
-                "pitch_max_sampled_frames": 120,
+                "pitch_max_sampled_frames": self.MAX_PITCH_SAMPLED_FRAMES,
+                "minimum_valid_pitch_frames": self.MIN_VALID_PITCH_FRAMES,
+                "pitch_sampled_frame_count": pitch_sampled_count,
+                "pitch_valid_frame_count": len(pitch_values),
                 "speech_energy_threshold_dbfs": speech_threshold,
                 "minimum_speech_seconds": 0.5,
                 "good_quality_minimum_speech_seconds": 1.0,
@@ -283,21 +289,22 @@ class VoiceAnalysisService:
         pcm_samples: array,
         frame_ranges: list[tuple[int, int]],
         speech_flags: list[bool],
-    ) -> list[float]:
+    ) -> tuple[list[float], int]:
         speech_ranges = [
             frame_range
             for frame_range, is_speech in zip(frame_ranges, speech_flags)
             if is_speech
         ]
         if not speech_ranges:
-            return []
-        step = max(1, math.ceil(len(speech_ranges) / 120))
+            return [], 0
+        step = max(1, math.ceil(len(speech_ranges) / self.MAX_PITCH_SAMPLED_FRAMES))
+        sampled_ranges = speech_ranges[::step][:self.MAX_PITCH_SAMPLED_FRAMES]
         pitches: list[float] = []
-        for start, end in speech_ranges[::step][:120]:
+        for start, end in sampled_ranges:
             pitch = self._estimate_pitch(pcm_samples[start:end], self._sample_rate_hz)
             if pitch is not None:
                 pitches.append(pitch)
-        return pitches
+        return pitches, len(sampled_ranges)
 
     def _estimate_pitch(self, frame: Sequence[int], sample_rate: int) -> float | None:
         values = frame[::2]

@@ -9,6 +9,7 @@ from app.api.deps import get_voice_analysis_service
 from app.core.config import settings
 from app.schemas.voice_schema import VoiceAnalysisResponse
 from app.services.voice_analysis_service import VoiceAnalysisError, VoiceAnalysisService
+from app.schemas.voice_schema import VoiceReference
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -153,4 +154,13 @@ async def analyze_voice(
         if release_in_finally:
             semaphore.release()
 
+    research = getattr(request.app.state, "research_provider", None)
+    if research is not None and data.methodology is not None:
+        snapshot = await research.context("voice")
+        for study in snapshot.get("studies", []):
+            data.methodology.references.append(VoiceReference(
+                id=study["id"], title=study["title"], url=study["url"],
+                application=study["application"] + " 검색 초록 후보이며 전체 원문 검토나 현재 산식의 검증을 뜻하지 않음.",
+            ))
+            data.methodology.limitations.append(study["limits"])
     return VoiceAnalysisResponse(data=data)

@@ -1,7 +1,8 @@
 from copy import deepcopy
+from app.services.analysis_evidence import evidence_context
 
 
-CORPUS_VERSION = "psychology-evidence-2026-09-16-v1"
+CORPUS_VERSION = "psychology-evidence-2026-10-21-v2"
 
 # Short original excerpts and section-based paraphrases; not entire papers.
 _STUDIES = [
@@ -13,6 +14,15 @@ _STUDIES = [
         "doi": "10.3389/fpsyg.2016.02072",
         "access": "open-access full-text sections reviewed; CC BY",
         "design": "86 publications, 91 independent employee samples, N=38,124; meta-analysis of associations.",
+        "population": {"group": "employees", "sample_size": 38124, "independent_samples": 91},
+        "generalization_limits": [
+            "직장인의 업무와 비업무 시간을 대상으로 한 연구이며 학생이나 업무와 무관한 피로에 자동 적용할 수 없음.",
+            "다수 관련성에서 연구 간 이질성이 중간에서 높아 평균적 관련성을 개인의 효과로 볼 수 없음.",
+        ],
+        "causal_limits": [
+            "주로 자기보고 관련성에 근거하며 종단·실험 연구가 제한됨. 거리두기가 특정 개인의 회복 원인이라고 확정할 수 없음.",
+            "업무 생각의 긍정·부정 내용을 구분하며 업무를 떠올린다는 사실을 일률적으로 해롭다고 보지 않음.",
+        ],
         "passages": [
             {
                 "id": "detachment-definition",
@@ -36,6 +46,16 @@ _STUDIES = [
         "doi": "10.3389/fpsyg.2021.748140",
         "access": "open-access full-text sections reviewed; CC BY",
         "design": "Swedish employees from two organizations, N=49; six-week compassion intervention versus active physical-exercise control, three-month follow-up.",
+        "population": {"group": "employees", "country": "Sweden", "organizations": 2,
+                       "sample_size": 49, "women_percent": 96},
+        "generalization_limits": [
+            "스웨덴 2개 조직의 비임상 직장인 49명, 여성 96%인 소규모 탐색적 연구로 다른 집단이나 장기 효과에 자동 일반화하기 어려움.",
+            "6주 훈련과 3개월 추적에 근거함. 자유 기록 한 문장은 훈련 참여·척도 점수·회복을 입증하지 않음.",
+        ],
+        "causal_limits": [
+            "자기 친절 정의는 서론의 배경 이론이며 이 시험의 효과 측정 결과가 아님.",
+            "자기연민의 집단 간 변화 차이는 유의했지만 스트레스·불안/우울 증상·삶의 만족도에서 운동 대조군 대비 유의한 우위는 확인되지 않음.",
+        ],
         "passages": [
             {
                 "id": "compassion-definition",
@@ -55,7 +75,8 @@ _STUDIES = [
 
 
 def research_context() -> dict[str, object]:
-    return {"version": CORPUS_VERSION, "studies": deepcopy(_STUDIES)}
+    return {"version": CORPUS_VERSION, "studies": deepcopy(_STUDIES),
+            "interpretation_guidance": evidence_context("report")}
 
 
 def passage_ids() -> dict[str, set[str]]:

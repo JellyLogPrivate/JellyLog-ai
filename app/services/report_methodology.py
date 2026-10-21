@@ -1,21 +1,35 @@
 from app.schemas.report_schema import ReportMethodology, ReportReference
 from app.services.report_research import research_context
+from app.services.analysis_evidence import evidence_context
 
 
 REVIEW_FIELDS = (
     "grounded", "safe", "empathetic", "mixed_affect_preserved",
     "scope_respected", "measurement_limits_respected", "research_grounded",
+    "study_applicability_respected", "causal_limits_respected",
 )
 
 
-def report_methodology() -> ReportMethodology:
+def report_methodology(research_library: dict | None = None) -> ReportMethodology:
+    curated_studies = research_context()["studies"]
+    curated_ids = {study["id"] for study in curated_studies}
+    supplied_studies = research_library["studies"] if research_library is not None else curated_studies
     return ReportMethodology(
         references=[
             *[
+                ReportReference(id=study["id"], title=study["title"], url=study["url"],
+                                application=study["application"] + " 개별 리포트의 실제 채택 근거 목록은 아님.")
+                for study in evidence_context("report")["studies"]
+            ],
+            *[
                 ReportReference(
                     id=study["id"], title=study["title"], url=study["url"],
-                    application="원문 발췌·연구 설계·결과·한계를 생성과 검토 입력으로 제공함. 개별 리포트의 근거 채택 또는 임상 검증을 뜻하지 않음.",
-                ) for study in research_context()["studies"]
+                    application=(
+                        "원문 발췌·연구 설계·결과·한계를 생성과 검토 입력으로 제공함. 개별 리포트의 근거 채택 또는 임상 검증을 뜻하지 않음."
+                        if study["id"] in curated_ids else
+                        "이번 요청에 제공한 검색 초록 후보임. 원문 전체를 검토하지 않았으며 임상적으로 검증된 근거나 개별 리포트에서 실제 채택한 근거 목록을 뜻하지 않음."
+                    ),
+                ) for study in supplied_studies
             ],
             ReportReference(
                 id="watson1988-panas",

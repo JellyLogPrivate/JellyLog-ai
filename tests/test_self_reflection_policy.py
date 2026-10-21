@@ -5,6 +5,7 @@ import unittest
 from app.core.prompts import SYSTEM_CONVERSATION_PROMPT, SYSTEM_CONVERSATION_REPAIR_PROMPT, SYSTEM_QUESTION_PROMPT
 from app.schemas.report_schema import ReportGenerateRequest, EmotionAnalysisRequest
 from app.services.report_service import ReportService
+from emotion_fixtures import agreeing_emotion_review
 
 
 class Client:
@@ -12,6 +13,9 @@ class Client:
         self.payload = payload
 
     async def chat(self, **kwargs):
+        review = agreeing_emotion_review(kwargs)
+        if review is not None:
+            return {"message": {"content": json.dumps(review, ensure_ascii=False)}}
         return {"message": {"content": json.dumps(self.payload, ensure_ascii=False)}}
 
 

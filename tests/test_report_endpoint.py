@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services.report_service import ReportService
+from emotion_fixtures import agreeing_emotion_review
 
 
 class FakeOllamaClient:
@@ -26,6 +27,9 @@ class EmotionFakeOllamaClient:
 
     async def chat(self, **kwargs):
         self.last_format = kwargs["format"]
+        review = agreeing_emotion_review(kwargs)
+        if review is not None:
+            return {"message": {"content": json.dumps(review, ensure_ascii=False)}}
         return {
             "message": {
                 "content": json.dumps(
@@ -106,7 +110,8 @@ class ReportEndpointTests(unittest.TestCase):
         self.assertEqual(methodology["clinical_validation"], "not_validated")
         self.assertEqual(methodology["standardized_assessment"], "not_administered")
         self.assertEqual([item["id"] for item in methodology["references"]],
-                         ["wendsche2017-detachment", "andersson2022-compassion", "watson1988-panas", "dejonckheere2019-dynamics", "who2024-who5"])
+                         ["fisher2018-individual-generalization", "levygigi2022-affect-labeling",
+                          "wendsche2017-detachment", "andersson2022-compassion", "watson1988-panas", "dejonckheere2019-dynamics", "who2024-who5"])
 
     def test_rejects_entries_outside_requested_period(self) -> None:
         payload = {

@@ -23,10 +23,20 @@ def _float_env(name: str, default: float, *, minimum: float, maximum: float) -> 
     return value
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    value = os.getenv(name, str(default)).strip().lower()
+    if value not in {"true", "false"}:
+        raise RuntimeError(f"{name}은(는) true 또는 false여야 합니다.")
+    return value == "true"
+
+
 class Settings:
     PROJECT_NAME: str = "JellyLog AI Server"
     VERSION: str = "1.0.0"
     APP_ENV: str = os.getenv("APP_ENV", "production").strip().lower()
+    LIVE_RESEARCH_ENABLED: bool = _bool_env("LIVE_RESEARCH_ENABLED", APP_ENV != "local")
+    LIVE_RESEARCH_TIMEOUT_SECONDS: float = _float_env("LIVE_RESEARCH_TIMEOUT_SECONDS", 0.8, minimum=0.05, maximum=1.0)
+    LIVE_RESEARCH_CACHE_TTL_SECONDS: int = _int_env("LIVE_RESEARCH_CACHE_TTL_SECONDS", 86400, minimum=60, maximum=604800)
 
     GEMINI_API_KEY: str | None = os.getenv("GEMINI_API_KEY", "").strip() or None
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()

@@ -23,7 +23,7 @@ from app.schemas.conversation_schema import (
     ConversationSupportResource,
 )
 from app.services.safety import SafetySignal, compact_text, detect_safety_signal
-from app.services.analysis_evidence import evidence_context
+from app.services.analysis_evidence import add_live_evidence, evidence_context
 from app.services.conversation_references import contains_unverified_reference
 from app.services.conversation_review import ConversationReview, review_conversation_reply
 
@@ -188,9 +188,10 @@ class ConversationReplyResult:
 class ConversationService:
     """Generate one reply from caller-supplied conversation state only."""
 
-    def __init__(self, client: LlmClient, llm_semaphore: asyncio.Semaphore):
+    def __init__(self, client: LlmClient, llm_semaphore: asyncio.Semaphore, research_provider=None):
         self._client = client
         self._semaphore = llm_semaphore
+        self._research_provider = research_provider
 
     async def generate_reply(self, req: ConversationReplyRequest) -> ConversationReplyResult:
         input_values = [req.daily_question, *(message.content for message in req.messages)]
@@ -201,6 +202,11 @@ class ConversationService:
 
         deadline = start_deadline(settings.LLM_REQUEST_TIMEOUT_SECONDS)
         research_library = evidence_context("conversation")
+        if self._research_provider is not None:
+            research_library = add_live_evidence(research_library, await self._research_provider.context("conversation", deadline=deadline))
+        user_prompt = self._build_user_prompt(req, research_library=research_library)
+        if len(user_prompt) > settings.MAX_CONVERSATION_CONTEXT_CHARS and research_library.get("live_search"):
+            research_library = evidence_context("conversation")
         user_prompt = self._fit_history_to_budget(
             req, lambda context: self._build_user_prompt(context, research_library=research_library),
         )

@@ -15,6 +15,22 @@ from audio_fixtures import make_m4a_recording
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is required for voice endpoint tests")
 class VoiceEndpointTests(unittest.TestCase):
+    def test_research_candidates_are_attached_without_changing_metrics_or_sending_audio(self):
+        from test_live_research_integration import live_result
+        provider = AsyncMock()
+        provider.context.return_value = live_result()
+        with TestClient(app) as client:
+            baseline = client.post("/api/v1/voice/analyze", files={"audio": ("answer.wav", self._wav_bytes(), "audio/wav")})
+            client.app.state.research_provider = provider
+            response = client.post("/api/v1/voice/analyze", files={"audio": ("answer.wav", self._wav_bytes(), "audio/wav")})
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()["data"]
+        self.assertEqual(data["metrics"], baseline.json()["data"]["metrics"])
+        self.assertEqual(data["methodology"]["clinical_validation"], "not_validated")
+        self.assertEqual(data["methodology"]["references"][-1]["id"], "pmid-123456")
+        self.assertIn("검색 초록 후보", data["methodology"]["references"][-1]["application"])
+        provider.context.assert_awaited_once_with("voice")
+
     def setUp(self):
         self.transcribe = AsyncMock(return_value='{"transcript":"오늘 점심은 맛있게 먹었어요"}')
         patcher = patch('app.clients.gemini_client.GeminiAsyncClient.transcribe_audio', self.transcribe)
@@ -47,7 +63,7 @@ class VoiceEndpointTests(unittest.TestCase):
         data = response.json()["data"]
         self.assertEqual(data["format"], "wav")
         self.assertEqual(data["transcript_source"], "server")
-        self.assertEqual(data["analysis_version"], "descriptive-acoustics-v2")
+        self.assertEqual(data["analysis_version"], "descriptive-acoustics-v3")
         self.assertEqual(data["methodology"]["clinical_validation"], "not_validated")
         self.assertEqual(data["metrics"]["articulation_rate_eojeol_per_second"], data["metrics"]["speaking_rate_words_per_second"])
         self.assertIsNotNone(data["metrics"]["speaking_rate_eojeol_per_second"])

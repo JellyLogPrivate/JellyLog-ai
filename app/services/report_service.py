@@ -4,6 +4,7 @@ import logging
 import re
 import statistics
 from collections.abc import Iterable
+from copy import deepcopy
 
 from pydantic import ValidationError
 
@@ -33,6 +34,8 @@ from app.services.safety import SafetySignal, compact_text, detect_safety_signal
 from app.services.record_evidence import source_sentences
 from app.services.report_methodology import REVIEW_FIELDS, report_methodology
 from app.services.report_research import CORPUS_VERSION, passage_ids, research_context
+from app.services.emotion_evidence import review_emotion_evidence
+from app.services.analysis_evidence import add_live_evidence, evidence_context
 
 logger = logging.getLogger(__name__)
 
@@ -178,9 +181,10 @@ _SAFETY_TAGS = {"자살", "자해", "타해", "자살생각", "죽고싶음", "�
 
 
 class ReportService:
-    def __init__(self, client: LlmClient, llm_semaphore: asyncio.Semaphore):
+    def __init__(self, client: LlmClient, llm_semaphore: asyncio.Semaphore, research_provider=None):
         self._client = client
         self._semaphore = llm_semaphore
+        self._research_provider = research_provider
 
     async def generate(self, req: ReportGenerateRequest) -> ReportData:
         if self._requires_immediate_support(req) or self._contains_urgent_signal(req.entries):
@@ -202,7 +206,18 @@ class ReportService:
                 status="insufficient_data",
             )
 
-        context = self._build_llm_context(req)
+        research_library = deepcopy(research_context())
+        if self._research_provider is not None:
+            try:
+                search_result = await self._research_provider.context("report", deadline=deadline)
+                research_library = add_live_evidence(research_library, search_result)
+            except Exception as exc:
+                logger.warning("Report research search unavailable type=%s; retaining curated sources.", type(exc).__name__)
+                research_library["live_search"] = {"status": "unavailable"}
+        context = self._build_llm_context(req, research_library=research_library)
+        if context is None and self._research_provider is not None:
+            research_library = deepcopy(research_context())
+            context = self._build_llm_context(req, research_library=research_library)
         if context is None:
             logger.warning("Report request exceeded the LLM context budget; using fallback.")
             return self._fallback_response(req, coverage, voice_observation, status="complete")
@@ -212,9 +227,11 @@ class ReportService:
                 continue
             report = self._build_verified_report(raw_content, req, coverage)
             if report is not None:
-                empathetic = await self._apply_grounded_narrative(raw_content, req, report, attempt, deadline)
+                empathetic = await self._apply_grounded_narrative(
+                    raw_content, req, report, attempt, deadline, research_library=research_library,
+                )
                 return ReportData(
-                    methodology=report_methodology(),
+                    methodology=report_methodology(research_library=research_library),
                     content_policy="grounded-empathy-v1" if empathetic else "source-excerpts-v1",
                     status="complete",
                     generation_mode="llm",
@@ -258,10 +275,20 @@ class ReportService:
         analyzed_entries = []
         if deadline is None:
             deadline = start_deadline(settings.REPORT_REQUEST_TIMEOUT_SECONDS)
+        research_library = evidence_context("emotion")
+        if self._research_provider is not None:
+            research_library = add_live_evidence(research_library, await self._research_provider.context("emotion", deadline=deadline))
         for offset in range(0, len(req.entries), _EMOTION_ANALYSIS_BATCH_SIZE):
             batch = req.entries[offset : offset + _EMOTION_ANALYSIS_BATCH_SIZE]
-            context = self._build_emotion_analysis_context(batch)
-            result = await self._analyze_emotion_batch(batch, context, deadline)
+            batch_library = research_library
+            context = self._build_emotion_analysis_context(batch, research_library=batch_library)
+            # Reserve room for bounded IDs, seven numbers and three escaped
+            # 30-character keywords per reviewed row, plus the response envelope.
+            review_reserve = 256 + 768 * len(batch)
+            if len(context) + review_reserve > settings.MAX_REPORT_LLM_CONTEXT_CHARS and batch_library.get("live_search"):
+                batch_library = evidence_context("emotion")
+                context = self._build_emotion_analysis_context(batch, research_library=batch_library)
+            result = await self._analyze_emotion_batch(batch, context, deadline, research_library=batch_library)
             if result is None:
                 raise EmotionAnalysisUnavailable("감정 강도 분석 결과를 생성하지 못했습니다.")
             analyzed_entries.extend(result.entries)
@@ -273,6 +300,8 @@ class ReportService:
         entries,
         context: str,
         deadline: float,
+        *,
+        research_library: dict | None = None,
     ) -> EmotionAnalysisData | None:
         expected_ids = {entry.id for entry in entries}
         for attempt in range(1, settings.MAX_REPORT_GENERATION_RETRIES + 1):
@@ -281,6 +310,13 @@ class ReportService:
                 continue
             result = self._parse_emotion_analysis(raw_content, expected_ids)
             if result is not None:
+                result = await review_emotion_evidence(
+                    client=self._client, semaphore=self._semaphore, entries=entries,
+                    data=result, deadline=deadline, attempt=attempt,
+                    research_library=research_library,
+                )
+                if result is None:
+                    continue
                 source_texts = {entry.id: entry.text for entry in entries}
                 for entry in result.entries:
                     entry.keywords = [
@@ -316,8 +352,9 @@ class ReportService:
         )
 
     @staticmethod
-    def _build_emotion_analysis_context(entries) -> str:
+    def _build_emotion_analysis_context(entries, *, research_library: dict | None = None) -> str:
         source_data = {
+            "research_library": research_library if research_library is not None else evidence_context("emotion"),
             "entries": [{"id": entry.id, "text": entry.text} for entry in entries]
         }
         return (
@@ -440,9 +477,9 @@ class ReportService:
             attempt=attempt,
         )
 
-    def _build_llm_context(self, req: ReportGenerateRequest) -> str | None:
+    def _build_llm_context(self, req: ReportGenerateRequest, research_library: dict | None = None) -> str | None:
         source_data = {
-            "research_library": research_context(),
+            "research_library": research_library if research_library is not None else research_context(),
             "record_scope": self._narrative_scope(req),
             "entries": [
                 {"id": entry.id, "date": entry.date.isoformat(), "text": entry.text}
@@ -694,14 +731,14 @@ class ReportService:
 
     async def _apply_grounded_narrative(
         self, raw_content: str, req: ReportGenerateRequest, report: ReportContent,
-        attempt: int, deadline: float,
+        attempt: int, deadline: float, research_library: dict | None = None,
     ) -> bool:
         draft = EmpatheticReportDraft.model_validate_json(self._extract_json_object(raw_content) or "")
         if draft.narrative is None:
             return False
         narrative = draft.narrative
         sources = {entry.id: entry.text for entry in req.entries if entry.text}
-        if not self._valid_research_analysis(draft, sources):
+        if not self._valid_research_analysis(draft, sources, research_library=research_library):
             logger.warning("Report research evidence validation failed; retaining factual observations.")
             return False
         for paragraph in [narrative.opening, *narrative.reflections]:
@@ -712,7 +749,7 @@ class ReportService:
                 logger.warning("Report narrative failed source or safety validation.")
                 return False
         review_context = json.dumps({
-            "research_library": research_context(),
+            "research_library": research_library if research_library is not None else research_context(),
             "analysis": draft.analysis.model_dump(),
             "record_scope": self._narrative_scope(req),
             "entries": [{"id": entry.id, "date": entry.date.isoformat(), "text": entry.text}
@@ -747,11 +784,16 @@ class ReportService:
         return True
 
     @staticmethod
-    def _valid_research_analysis(draft: EmpatheticReportDraft, sources: dict[str, str]) -> bool:
+    def _valid_research_analysis(
+        draft: EmpatheticReportDraft, sources: dict[str, str], research_library: dict | None = None,
+    ) -> bool:
         analysis = draft.analysis
         if analysis is None or not analysis.interpretations or analysis.insufficient_evidence_reason:
             return False
-        allowed = passage_ids()
+        allowed = passage_ids() if research_library is None else {
+            study["id"]: {passage["id"] for passage in study["passages"]}
+            for study in research_library["studies"]
+        }
         interpretations = {item.id: item for item in analysis.interpretations}
         if len(interpretations) != len(analysis.interpretations):
             return False
@@ -762,7 +804,10 @@ class ReportService:
                 return False
             if len({e.entry_id for e in item.evidence}) != len(item.evidence):
                 return False
-            if any(e.entry_id not in sources or e.quote not in sources[e.entry_id] for e in item.evidence):
+            if any(
+                e.entry_id not in sources or e.quote not in source_sentences(sources[e.entry_id])
+                for e in item.evidence
+            ):
                 return False
         if draft.narrative is None:
             return False

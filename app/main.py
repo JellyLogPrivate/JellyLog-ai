@@ -20,6 +20,7 @@ from app.services.question_service import QuestionService
 from app.services.report_service import ReportService
 from app.services.voice_analysis_service import VoiceAnalysisService
 from app.services.voice_transcription_service import VoiceTranscriptionService
+from app.services.live_research import LiveResearchProvider
 
 logging.basicConfig(level=logging.INFO)
 
@@ -29,10 +30,16 @@ async def lifespan(app: FastAPI):
     validate_runtime_dependencies()
     client = GeminiAsyncClient(api_key=settings.GEMINI_API_KEY)
     llm_semaphore = asyncio.Semaphore(settings.MAX_CONCURRENT_LLM_CALLS)
+    research = LiveResearchProvider(
+        enabled=settings.LIVE_RESEARCH_ENABLED,
+        timeout_seconds=settings.LIVE_RESEARCH_TIMEOUT_SECONDS,
+        ttl_seconds=settings.LIVE_RESEARCH_CACHE_TTL_SECONDS,
+    )
+    app.state.research_provider = research
 
     app.state.question_service = QuestionService(client=client, llm_semaphore=llm_semaphore)
-    app.state.conversation_service = ConversationService(client=client, llm_semaphore=llm_semaphore)
-    app.state.report_service = ReportService(client=client, llm_semaphore=llm_semaphore)
+    app.state.conversation_service = ConversationService(client=client, llm_semaphore=llm_semaphore, research_provider=research)
+    app.state.report_service = ReportService(client=client, llm_semaphore=llm_semaphore, research_provider=research)
     app.state.voice_analysis_service = VoiceAnalysisService(
         max_duration_seconds=settings.MAX_AUDIO_DURATION_SECONDS,
         sample_rate_hz=settings.AUDIO_ANALYSIS_SAMPLE_RATE_HZ,
@@ -42,10 +49,17 @@ async def lifespan(app: FastAPI):
     app.state.voice_analysis_semaphore = asyncio.Semaphore(settings.MAX_CONCURRENT_AUDIO_ANALYSES)
     app.state.voice_transcription_service = VoiceTranscriptionService(client, llm_semaphore)
 
+    warmup = asyncio.create_task(research.warm_cache()) if settings.LIVE_RESEARCH_ENABLED else None
     try:
         yield
     finally:
-        await client.aclose()
+        if warmup is not None:
+            warmup.cancel()
+            await asyncio.gather(warmup, return_exceptions=True)
+        try:
+            await client.aclose()
+        finally:
+            await research.aclose()
 
 
 app = FastAPI(title=settings.PROJECT_NAME, version=settings.VERSION, lifespan=lifespan)
