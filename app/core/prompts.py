@@ -160,7 +160,7 @@ SYSTEM_EMOTION_EVIDENCE_REVIEW_PROMPT = """감정 강도 초안을 원문과 독
 candidate_analysis의 모든 id에 grounded boolean과 evidence 배열을 반환하세요.
 grounded는 감정의 주체·부정·혼합 감정·시제와 원문의 직접 표현을 모두 보존한 경우에만 true입니다.
 상황·타인의 말·추측만으로 사용자의 감정을 추가했거나 강도를 과장했으면 false입니다.
-각 0 초과 감정 dimension마다 근거 quote를 담으세요. quote는 문장부호까지 포함한 원문 완결 문장 전체이며 3~300자입니다.
+각 0 초과 감정 dimension마다 근거 quote를 담으세요. quote는 문장부호까지 포함한 원문 완결 문장 전체이며 비어 있지 않은 300자 이하 문자열입니다. '슬퍼', '기뻐', '불안'처럼 짧아도 원문 전체가 감정을 뒷받침하면 허용하세요.
 근거가 없거나 문장이 너무 길면 grounded=false로 두세요. 부정 앞부분만 잘라 증거로 쓰지 마세요.
 dimension은 fatigue, stress, anxiety, low_mood, positive_affect, self_compassion입니다. confidence를 근거로 판단하지 마세요.
 research_library는 집단 연구의 적용 한계를 위한 기준이며 개인의 감정 강도나 정확도를 입증하지 않습니다.

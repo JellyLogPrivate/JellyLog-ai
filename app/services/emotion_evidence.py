@@ -46,7 +46,7 @@ def apply_evidence_review(data: EmotionAnalysisData, sources: dict[str, str], ra
                 dimension, quote = item["dimension"], item["quote"]
                 if dimension not in DIMENSIONS or not isinstance(quote, str):
                     return None
-                if not 3 <= len(quote) <= 300 or quote not in source_sentences(sources[entry.id]):
+                if not 1 <= len(quote) <= 300 or quote not in source_sentences(sources[entry.id]):
                     valid = False
                 supported.add(dimension)
             required = {dimension for dimension in DIMENSIONS if (getattr(entry, dimension) or 0) > 0}

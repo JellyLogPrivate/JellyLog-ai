@@ -75,6 +75,34 @@ class EmotionEvidenceTests(unittest.TestCase):
         self.assertEqual(review_context['candidate_analysis']['entries'], [candidate])
         self.assertEqual(review_context['entries'], [{'id': '1', 'text': text}])
 
+    def test_two_character_emotions_keep_supported_estimates(self):
+        for text, dimension in (('슬퍼', 'low_mood'), ('기뻐', 'positive_affect'), ('불안', 'anxiety')):
+            with self.subTest(text=text, dimension=dimension):
+                candidate = estimate(**{dimension: 0.7}, keywords=[text])
+                client = SequenceClient(
+                    {'entries': [candidate]},
+                    {'entries': [reviewed(evidence=[quote(dimension, text)])]},
+                )
+                result = self.generate(client, self.request(text))
+                self.assertEqual(result.entries[0].model_dump(), candidate)
+                self.assertEqual(result.entries[0].analysis_status, 'analyzable')
+                self.assertEqual(len(client.calls), 2)
+
+    def test_short_quotes_still_require_the_whole_source_and_semantic_approval(self):
+        for text, evidence, grounded in (
+            ('불안하지 않아.', '불안', True),
+            ('불안', '불안', False),
+            ('불안', '', True),
+        ):
+            with self.subTest(text=text, evidence=evidence, grounded=grounded):
+                client = SequenceClient(
+                    {'entries': [estimate(anxiety=0.7)]},
+                    {'entries': [reviewed(grounded=grounded, evidence=[quote('anxiety', evidence)])]},
+                )
+                result = self.generate(client, self.request(text))
+                self.assert_abstention(result.entries[0])
+                self.assertEqual(len(client.calls), 2)
+
     def test_negation_clipping_or_missing_evidence_abstains_instead_of_publishing_scores(self):
         text = '오늘 피곤하지 않았다.'
         for evidence in ([], [quote('fatigue', '오늘 피곤하지')], [quote('fatigue', '나는 피곤했다.')]):

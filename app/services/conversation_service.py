@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import hashlib
 import json
 import logging
@@ -23,6 +24,7 @@ from app.schemas.conversation_schema import (
 )
 from app.services.safety import SafetySignal, compact_text, detect_safety_signal
 from app.services.analysis_evidence import add_live_evidence, evidence_context
+from app.services.conversation_references import contains_unverified_reference
 
 logger = logging.getLogger(__name__)
 
@@ -199,8 +201,10 @@ class ConversationService:
         user_prompt = self._build_user_prompt(req, research_library=research_library)
         if len(user_prompt) > settings.MAX_CONVERSATION_CONTEXT_CHARS and research_library.get("live_search"):
             research_library = evidence_context("conversation")
-            user_prompt = self._build_user_prompt(req, research_library=research_library)
-        if len(user_prompt) > settings.MAX_CONVERSATION_CONTEXT_CHARS:
+        user_prompt = self._fit_history_to_budget(
+            req, lambda context: self._build_user_prompt(context, research_library=research_library),
+        )
+        if user_prompt is None:
             logger.warning("Conversation request exceeded the LLM context budget; using fallback.")
             return self._fallback_result(req)
 
@@ -272,6 +276,21 @@ class ConversationService:
         )
 
     @staticmethod
+    def _fit_history_to_budget(
+        req: ConversationReplyRequest,
+        build_prompt: Callable[[ConversationReplyRequest], str],
+    ) -> str | None:
+        messages = list(req.messages)
+        while True:
+            prompt = build_prompt(req.model_copy(update={"messages": messages}))
+            if len(prompt) <= settings.MAX_CONVERSATION_CONTEXT_CHARS:
+                return prompt
+            if not messages:
+                return None
+            # Requests contain complete user/assistant pairs. Keep recent turns intact.
+            messages = messages[2:]
+
+    @staticmethod
     def _build_user_prompt(req: ConversationReplyRequest, *, research_library: dict | None = None) -> str:
         conversation = [
             {"role": message.role, "content": message.content}
@@ -333,20 +352,15 @@ class ConversationService:
         require_direct_answer: bool = False,
         research_library: dict | None = None,
     ) -> tuple[str | None, bool]:
-        repair_prompt = json.dumps(
-            {
-                "research_library": research_library if research_library is not None else evidence_context("conversation"),
-                "daily_question": req.daily_question,
-                "user_message": req.user_message,
-                "messages": [message.model_dump() for message in req.messages],
-                "candidate_reply": candidate_reply,
-                "rewrite_reasons": rewrite_reasons,
-                "require_direct_answer": require_direct_answer,
-                "rewrite_instruction": "지적된 문제를 고치고 이번 의도에 맞춰 공감·해결책·둘 다 중 필요한 다정한 반응을 작성하세요. 실용적 도움이 필요하면 답·방법·예시를 포함하세요. 질문, 더 자세한 설명 요청 없이 완결된 문장으로 끝내세요.",
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
+        repair_prompt = self._fit_history_to_budget(
+            req, lambda context: self._build_repair_prompt(
+                context, candidate_reply, rewrite_reasons,
+                require_direct_answer=require_direct_answer, research_library=research_library,
+            ),
         )
+        if repair_prompt is None:
+            logger.warning("Conversation rewrite exceeded the LLM context budget.")
+            return None, require_direct_answer
         raw_repair = await self._call_llm(
             repair_prompt,
             attempt,
@@ -374,6 +388,30 @@ class ConversationService:
         ):
             return None, require_direct_answer
         return reply, require_direct_answer
+
+    @staticmethod
+    def _build_repair_prompt(
+        req: ConversationReplyRequest,
+        candidate_reply: str,
+        rewrite_reasons: list[str],
+        *,
+        require_direct_answer: bool = False,
+        research_library: dict | None = None,
+    ) -> str:
+        return json.dumps(
+            {
+                "research_library": research_library if research_library is not None else evidence_context("conversation"),
+                "daily_question": req.daily_question,
+                "user_message": req.user_message,
+                "messages": [message.model_dump() for message in req.messages],
+                "candidate_reply": candidate_reply,
+                "rewrite_reasons": rewrite_reasons,
+                "require_direct_answer": require_direct_answer,
+                "rewrite_instruction": "지적된 문제를 고치고 이번 의도에 맞춰 공감·해결책·둘 다 중 필요한 다정한 반응을 작성하세요. 실용적 도움이 필요하면 답·방법·예시를 포함하세요. 질문, 더 자세한 설명 요청 없이 완결된 문장으로 끝내세요.",
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
 
     @classmethod
     def _requires_direct_answer(cls, raw_reply: str) -> bool:
@@ -519,13 +557,9 @@ class ConversationService:
 
     @staticmethod
     def _contains_unverified_reference(reply: str, *, research_library: dict | None = None) -> bool:
-        studies = (research_library if research_library is not None else evidence_context("conversation"))["studies"]
-        allowed_urls = {url for study in studies for url in (study["url"], "https://doi.org/" + study["doi"])}
-        allowed_dois = {study["doi"].casefold() for study in studies}
-        urls = re.findall(r"https?://[^\s\"'<>]+", reply)
-        dois = re.findall(r"10\.\d{4,9}/[-._;()/:a-zA-Z0-9]+", reply)
-        return any(url.rstrip(".,!?。") not in allowed_urls for url in urls) or any(
-            doi.rstrip(".,;)").casefold() not in allowed_dois for doi in dois)
+        return contains_unverified_reference(
+            reply, research_library=research_library if research_library is not None else evidence_context("conversation"),
+        )
 
     @staticmethod
     def _fallback_result(req: ConversationReplyRequest) -> ConversationReplyResult:
