@@ -6,6 +6,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
+from app.core.prompts import SYSTEM_CONVERSATION_PROMPT, SYSTEM_CONVERSATION_REPAIR_PROMPT, SYSTEM_QUESTION_PROMPT
 from app.main import app
 from app.schemas.conversation_schema import ConversationReplyRequest
 from app.services.conversation_service import ConversationService
@@ -32,6 +33,12 @@ class ScriptedClient:
 
 
 class ConversationRequestReviewTests(unittest.TestCase):
+    def test_requested_everyday_advice_is_not_forbidden_by_shared_conversation_rules(self):
+        for prompt in (SYSTEM_CONVERSATION_PROMPT, SYSTEM_CONVERSATION_REPAIR_PROMPT):
+            self.assertNotIn("진단·치료·생활 습관 지시", prompt)
+            self.assertIn("진단·치료·약물 지시, 생활 습관 강요", prompt)
+        self.assertIn("진단·치료·생활 습관 지시", SYSTEM_QUESTION_PROMPT)
+
     def request(self, text="부스 잘 운영하는 방법이 있을까?", *, messages=None):
         return ConversationReplyRequest(user_name="테스트", daily_question="오늘은 어땠어?",
                                         messages=messages or [], user_message=text)
