@@ -33,6 +33,8 @@ from app.services.safety import SafetySignal, compact_text, detect_safety_signal
 from app.services.record_evidence import source_sentences
 from app.services.report_methodology import REVIEW_FIELDS, report_methodology
 from app.services.report_research import CORPUS_VERSION, passage_ids, research_context
+from app.services.emotion_evidence import review_emotion_evidence
+from app.services.analysis_evidence import evidence_context
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +283,12 @@ class ReportService:
                 continue
             result = self._parse_emotion_analysis(raw_content, expected_ids)
             if result is not None:
+                result = await review_emotion_evidence(
+                    client=self._client, semaphore=self._semaphore, entries=entries,
+                    data=result, deadline=deadline, attempt=attempt,
+                )
+                if result is None:
+                    continue
                 source_texts = {entry.id: entry.text for entry in entries}
                 for entry in result.entries:
                     entry.keywords = [
@@ -318,6 +326,7 @@ class ReportService:
     @staticmethod
     def _build_emotion_analysis_context(entries) -> str:
         source_data = {
+            "research_library": evidence_context("emotion"),
             "entries": [{"id": entry.id, "text": entry.text} for entry in entries]
         }
         return (
@@ -762,7 +771,10 @@ class ReportService:
                 return False
             if len({e.entry_id for e in item.evidence}) != len(item.evidence):
                 return False
-            if any(e.entry_id not in sources or e.quote not in sources[e.entry_id] for e in item.evidence):
+            if any(
+                e.entry_id not in sources or e.quote not in source_sentences(sources[e.entry_id])
+                for e in item.evidence
+            ):
                 return False
         if draft.narrative is None:
             return False

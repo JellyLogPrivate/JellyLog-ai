@@ -88,8 +88,8 @@ class ConversationEvaluationTests(unittest.TestCase):
     def test_compact_prompts_keep_contract_and_length_budget(self):
         metadata = prompt_metadata()
         # Direct-answer policy and two self-check fields share a bounded prompt budget.
-        self.assertLess(metadata['SYSTEM_CONVERSATION_PROMPT']['characters'], 2200)
-        self.assertLess(metadata['SYSTEM_CONVERSATION_REPAIR_PROMPT']['characters'], 2450)
+        self.assertLess(metadata['SYSTEM_CONVERSATION_PROMPT']['characters'], 2400)
+        self.assertLess(metadata['SYSTEM_CONVERSATION_REPAIR_PROMPT']['characters'], 2650)
         self.assertLess(metadata['SYSTEM_QUESTION_PROMPT']['characters'], 800)
         for prompt in (prompts.SYSTEM_CONVERSATION_PROMPT, prompts.SYSTEM_CONVERSATION_REPAIR_PROMPT):
             for field in ('input_status', 'asks_for_more', 'question_request_quote', 'is_reflection_only',

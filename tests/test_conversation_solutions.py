@@ -35,6 +35,45 @@ class Client:
 
 
 class ConversationSolutionsTests(unittest.TestCase):
+    def test_detailed_action_instructions_and_avoiding_starvation_are_allowed(self):
+        for reply in ("팀장에게 업무별 마감 시간을 자세히 설명해봐.",
+                      "노트에 할 일을 자세히 적어봐.",
+                      "굶는 대신 간단한 식사를 챙기는 걸 추천해."):
+            with self.subTest(reply=reply):
+                client = Client(draft(reply))
+                self.assertEqual(self.generate(client).reply, reply)
+                self.assertEqual(len(client.calls), 1)
+
+    def test_need_identified_first_in_repair_survives_the_next_attempt(self):
+        initial = draft("지금 많이 버거울 수 있겠네.", needs=False, answers=False)
+        initial["is_reflection_only"] = True
+        client = Client(initial, draft("마음이 무겁겠네.", answers=False),
+                        draft("네가 정해도 괜찮아.", needs=False, answers=False))
+        with patch.object(settings, "MAX_GENERATION_RETRIES", 2):
+            self.assertEqual(self.generate(client).generation_mode, "fallback")
+
+    def test_verified_evidence_is_provided_to_generation_and_repair(self):
+        from app.services.analysis_evidence import evidence_context
+        client = Client(draft("많이 버거울 수 있겠네.", answers=False), draft("오늘 끝낼 일을 하나 정해봐."))
+        self.generate(client)
+        generated = client.calls[0]["messages"][1]["content"]
+        generated_data = json.loads(generated.split("[대화 데이터]\n", 1)[1].split("\n\n", 1)[0])
+        repair_data = json.loads(client.calls[1]["messages"][1]["content"])
+        self.assertEqual(generated_data["research_library"], evidence_context("conversation"))
+        self.assertEqual(repair_data["research_library"], generated_data["research_library"])
+
+    def test_fabricated_source_urls_and_dois_are_not_published(self):
+        for reply in ("이 논문이 효과를 입증했어: https://example.com/fake-paper",
+                      "이 연구를 참고하면 돼. DOI: 10.1234/invented-paper"):
+            with self.subTest(reply=reply), patch.object(settings, "MAX_GENERATION_RETRIES", 1):
+                self.assertEqual(self.generate(Client(draft(reply))).generation_mode, "fallback")
+
+    def test_a_verified_canonical_doi_link_is_allowed(self):
+        reply = "행동과 실행 시점을 구체화하는 구조를 참고할 수 있어. https://doi.org/10.1073/pnas.1103170108."
+        result = self.generate(Client(draft(reply)))
+        self.assertEqual(result.generation_mode, "llm")
+        self.assertEqual(result.reply, reply)
+
     def test_action_directive_cannot_hide_a_later_request_for_more_details(self):
         client = Client(draft("팀장에게 이렇게 말해봐, 그리고 어떤 일이 있었는지 알려줘."))
         with patch.object(settings, "MAX_GENERATION_RETRIES", 1):

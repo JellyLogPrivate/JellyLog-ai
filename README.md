@@ -114,6 +114,7 @@ APP_ENV=local venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v
 
 ## API 문서
 
+- [공통 분석 근거와 논문 적용 한계](docs/analysis-evidence.md)
 - [질문 생성 API](docs/question-generation.md)
 - [이어서 대화 API](docs/follow-up-conversation.md)
 - [음성 분석 API](docs/voice-analysis.md)

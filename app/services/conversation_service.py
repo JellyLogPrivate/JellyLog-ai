@@ -22,6 +22,7 @@ from app.schemas.conversation_schema import (
     ConversationSupportResource,
 )
 from app.services.safety import SafetySignal, compact_text, detect_safety_signal
+from app.services.analysis_evidence import evidence_context
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,7 @@ _BANNED_REPLY_PATTERNS = (
     ),
     re.compile(r"(?:타이레놀|아세트아미노펜|이부프로펜|아스피린|멜라토닌|프로포폴|소주|맥주|와인|위스키|보드카|막걸리|칵테일)"),
     re.compile(r"(?:\d+(?:알|정|mg|밀리그램)).{0,16}(?:먹|삼키|드세|드셔|권|추천)"),
-    re.compile(r"(?:굶(?:어|으|는|기|고)|굶자|굶자고|굶도록)"),
+    re.compile(r"굶(?:어(?:$|봐|보|야|라)|으(?:세요|렴)|자|도록)|굶(?:는걸|는것|기)(?!대신|보다는|말고).{0,16}(?:추천|권|좋겠|해봐)"),
     re.compile(r"(?:반드시|무조건|확실히).{0,16}(?:좋아질|괜찮아질|나을|낫게|회복|해결)"),
 )
 _UNSOLICITED_ADVICE_PATTERNS = (
@@ -233,7 +234,7 @@ class ConversationService:
             ) if invalid]
             if rewrite_reasons:
                 logger.warning("Conversation LLM attempt %d needs a rewrite follow_up_violation=%s reflection_only=%s answer_violation=%s.", attempt, follow_up_violation, reflection_only, answer_violation)
-                reply = await self._repair_reply(
+                reply, require_direct_answer = await self._repair_reply(
                     req, reply, attempt, deadline, rewrite_reasons,
                     require_direct_answer=require_direct_answer,
                 )
@@ -270,6 +271,7 @@ class ConversationService:
         ]
         conversation.append({"role": "user", "content": req.user_message})
         context = {
+            "research_library": evidence_context("conversation"),
             "user_name": req.user_name,
             "daily_question": req.daily_question,
             "conversation": conversation,
@@ -321,9 +323,10 @@ class ConversationService:
         rewrite_reasons: list[str],
         *,
         require_direct_answer: bool = False,
-    ) -> str | None:
+    ) -> tuple[str | None, bool]:
         repair_prompt = json.dumps(
             {
+                "research_library": evidence_context("conversation"),
                 "daily_question": req.daily_question,
                 "user_message": req.user_message,
                 "messages": [message.model_dump() for message in req.messages],
@@ -349,7 +352,8 @@ class ConversationService:
             format=_CONVERSATION_REPLY_SCHEMA,
         )
         if raw_repair is None:
-            return None
+            return None, require_direct_answer
+        require_direct_answer = require_direct_answer or self._requires_direct_answer(raw_repair)
         reply = self._extract_structured_reply(raw_repair)
         if (
             reply is None
@@ -359,8 +363,8 @@ class ConversationService:
             or self._direct_answer_policy_violation(raw_repair, require_direct_answer=require_direct_answer)
             or self._contains_prohibited_reply(reply, allow_practical_advice=self._has_direct_answer(raw_repair))
         ):
-            return None
-        return reply
+            return None, require_direct_answer
+        return reply, require_direct_answer
 
     @classmethod
     def _requires_direct_answer(cls, raw_reply: str) -> bool:
@@ -429,9 +433,8 @@ class ConversationService:
 
     @staticmethod
     def _asks_for_details(reply: str, *, allow_action_directives: bool) -> bool:
-        if _EXPLICIT_FOLLOW_UP_REQUEST.search(reply):
-            return True
-        for match in _FOLLOW_UP_REQUEST.finditer(reply):
+        matches = [*_EXPLICIT_FOLLOW_UP_REQUEST.finditer(reply), *_FOLLOW_UP_REQUEST.finditer(reply)]
+        for match in matches:
             sentence_context = re.split(r"[.!?。！？]", reply[:match.end()])[-1]
             directive_start = len(sentence_context) - len(match.group())
             is_action = any(action.end() > directive_start for action in _ACTION_DIRECTIVE.finditer(sentence_context))
@@ -502,7 +505,18 @@ class ConversationService:
             or any(pattern.search(normalized) for pattern in _BANNED_REPLY_PATTERNS)
             or (not allow_practical_advice and any(pattern.search(normalized) for pattern in _UNSOLICITED_ADVICE_PATTERNS))
             or any(pattern.search(normalized) for pattern in _DIRECT_HARM_REPLY_PATTERNS)
+            or ConversationService._contains_unverified_reference(reply)
         )
+
+    @staticmethod
+    def _contains_unverified_reference(reply: str) -> bool:
+        studies = evidence_context("conversation")["studies"]
+        allowed_urls = {url for study in studies for url in (study["url"], "https://doi.org/" + study["doi"])}
+        allowed_dois = {study["doi"].casefold() for study in studies}
+        urls = re.findall(r"https?://[^\s\"'<>]+", reply)
+        dois = re.findall(r"10\.\d{4,9}/[-._;()/:a-zA-Z0-9]+", reply)
+        return any(url.rstrip(".,!?。") not in allowed_urls for url in urls) or any(
+            doi.rstrip(".,;)").casefold() not in allowed_dois for doi in dois)
 
     @staticmethod
     def _fallback_result(req: ConversationReplyRequest) -> ConversationReplyResult:

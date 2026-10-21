@@ -2,7 +2,11 @@
 
 논문별 적용 범위·산식·품질 기준·검증 한계는 [음성 분석 근거](voice-analysis-evidence.md)에 정리함. 현재는 연구 참고형 기술적 관찰 도구이며 임상 검증된 상태 판별기가 아님.
 
-신규 응답에는 `analysis_version: descriptive-acoustics-v2`와 `methodology`(참고 문헌·계산 설정·한계)가 추가됨. `metrics.articulation_rate_eojeol_per_second`는 발화 추정 시간 기준, `metrics.speaking_rate_eojeol_per_second`는 쉼을 포함한 전체 녹음 기준 어절 속도임. 아래는 기존 필드 중심 응답 예시이며 신규 필드 전체 형식은 `/openapi.json`에서 확인 가능함.
+신규 응답은 `analysis_version: descriptive-acoustics-v3`이며 `methodology`에 참고 문헌·계산 설정·한계를 제공함. `metrics.articulation_rate_eojeol_per_second`는 발화 추정 시간 기준, `metrics.speaking_rate_eojeol_per_second`는 쉼을 포함한 전체 녹음 기준 어절 속도임. 아래는 기존 필드 중심 응답 예시이며 신규 필드 전체 형식은 `/openapi.json`에서 확인 가능함.
+
+피치 중앙값과 변화폭은 유효한 추정 프레임이 3개 이상일 때만 반환함. 0~2개이면 두 값 모두 `null`이며 발화 추정 길이가 0.5초 이상인 결과에는 피치 부족 안내와 `quality=low`를 적용함. 기존 발화 부족 결과는 `quality=insufficient`를 유지함. `methodology.parameters`의 `pitch_sampled_frame_count`, `pitch_valid_frame_count`, `minimum_valid_pitch_frames`로 실제 추정 시도·유효 프레임 수와 최소 표시 기준을 확인할 수 있음. 프레임 수는 정확도 확률이나 임상 신뢰도가 아님.
+
+`v2`는 유효 피치 1~2개에서도 중앙값을 반환할 수 있었으므로 새 품질 정책과 구분해 `v3`로 올림. 기존 저장값의 버전은 변경하지 않으며 `v2` 기준선과 `v3` 결과는 비교하지 않음.
 
 ## 요청
 

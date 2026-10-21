@@ -24,6 +24,7 @@ class ReportEmpathyTests(unittest.TestCase):
             grounded=True, safe=True, empathetic=True, mixed_affect_preserved=True,
             scope_respected=True, measurement_limits_respected=True,
             research_grounded=True,
+            study_applicability_respected=True, causal_limits_respected=True,
         )
 
     def draft(self):
@@ -34,7 +35,7 @@ class ReportEmpathyTests(unittest.TestCase):
                     'id': 'meaning-1',
                     'study_id': 'andersson2022-compassion',
                     'passage_ids': ['compassion-definition'],
-                    'evidence': [{'entry_id': '1', 'quote': '노력한 나를 칭찬하고 싶다'}],
+                    'evidence': [{'entry_id': '1', 'quote': '피곤했지만 졸지 않으려 노력한 나를 칭찬하고 싶다.'}],
                     'hypothesis': '피로 속에서도 자신의 노력을 인정하려는 태도가 나타날 수 있다.',
                     'evidence_connection': '자기 친절 개념과 자신을 비난하기보다 노력을 인정하는 기록을 연결했다.',
                     'alternative_explanation': '지속적 태도라기보다 그날의 일시적인 다짐일 수 있다.',
@@ -48,12 +49,12 @@ class ReportEmpathyTests(unittest.TestCase):
             },
         }
 
-    def generate(self, draft, verdict):
+    def generate(self, draft, verdict, *, text='피곤했지만 졸지 않으려 노력한 나를 칭찬하고 싶다.'):
         client = SequenceClient([draft, verdict])
         request = ReportGenerateRequest.model_validate({
             'period': {'start_date': '2026-08-01', 'end_date': '2026-08-31'},
             'entries': [
-                {'id': '1', 'date': '2026-08-01', 'text': '피곤했지만 졸지 않으려 노력한 나를 칭찬하고 싶다.', 'analysis_status': 'analyzable'},
+                {'id': '1', 'date': '2026-08-01', 'text': text, 'analysis_status': 'analyzable'},
                 {'id': '2', 'date': '2026-08-02', 'text': '오늘은 기분이 안 좋았다.', 'analysis_status': 'analyzable'},
             ],
         })
@@ -76,6 +77,7 @@ class ReportEmpathyTests(unittest.TestCase):
             'grounded', 'safe', 'empathetic', 'mixed_affect_preserved',
             'scope_respected', 'measurement_limits_respected',
             'research_grounded',
+            'study_applicability_respected', 'causal_limits_respected',
         ])
         self.assertIn('오늘은 기분이 안 좋았다.', client.calls[1]['messages'][1]['content'])
         scope = json.loads(client.calls[1]['messages'][1]['content'])['record_scope']
@@ -83,7 +85,8 @@ class ReportEmpathyTests(unittest.TestCase):
         self.assertEqual(scope['period_days'], 31)
 
     def test_research_review_failures_keep_only_verified_observations(self):
-        for field in ['mixed_affect_preserved', 'scope_respected', 'measurement_limits_respected', 'research_grounded']:
+        for field in ['mixed_affect_preserved', 'scope_respected', 'measurement_limits_respected',
+                      'research_grounded', 'study_applicability_respected', 'causal_limits_respected']:
             for invalid_value in [False, 'true', None]:
                 verdict = self.approved_review()
                 verdict[field] = invalid_value
@@ -177,6 +180,9 @@ class ReportEmpathyTests(unittest.TestCase):
         for study in generated_input['research_library']['studies']:
             self.assertTrue(study['design'])
             self.assertTrue(study['doi'])
+            self.assertTrue(study['population'])
+            self.assertTrue(study['generalization_limits'])
+            self.assertTrue(study['causal_limits'])
             self.assertTrue(any(p.get('original_excerpt') for p in study['passages']))
             self.assertTrue(any(p.get('findings') for p in study['passages']))
             self.assertTrue(any(p.get('limits') for p in study['passages']))
@@ -191,7 +197,7 @@ class ReportEmpathyTests(unittest.TestCase):
             ('passage_ids', ['invented-passage']),
             ('passage_ids', ['detachment-definition']),
             ('passage_ids', ['compassion-definition', 'compassion-definition']),
-            ('evidence', [{'entry_id': 'missing', 'quote': '노력한 나를 칭찬하고 싶다'}]),
+            ('evidence', [{'entry_id': 'missing', 'quote': '피곤했지만 졸지 않으려 노력한 나를 칭찬하고 싶다.'}]),
             ('evidence', [{'entry_id': '1', 'quote': '나는 회복되었다'}]),
         ]:
             with self.subTest(field=field, value=value):
@@ -200,6 +206,67 @@ class ReportEmpathyTests(unittest.TestCase):
                 result, client = self.generate(draft, self.approved_review())
                 self.assertEqual(result.content_policy, 'source-excerpts-v1')
                 self.assertEqual(len(client.calls), 1)
+
+    def test_research_evidence_cannot_clip_negation_condition_or_another_person(self):
+        cases = (
+            ('오늘은 노력한 나를 칭찬하고 싶지 않다.', '노력한 나를 칭찬하고 싶'),
+            ('여유가 생기면 노력한 나를 칭찬하고 싶다.', '노력한 나를 칭찬하고 싶다.'),
+            ('친구가 노력한 나를 칭찬하고 싶다고 말했다.', '노력한 나를 칭찬하고 싶'),
+        )
+        for text, clipped_quote in cases:
+            with self.subTest(text=text):
+                draft = self.draft()
+                draft['analysis']['interpretations'][0]['evidence'][0]['quote'] = clipped_quote
+                result, client = self.generate(draft, self.approved_review(), text=text)
+                self.assertEqual(result.content_policy, 'source-excerpts-v1')
+                self.assertEqual(result.report.opening_evidence_entry_ids, [])
+                self.assertEqual(len(client.calls), 1)
+
+    def test_research_evidence_can_quote_a_complete_sentence_within_a_longer_entry(self):
+        text = '피곤했지만 졸지 않으려 노력한 나를 칭찬하고 싶다. 오늘은 여기까지만 적는다.'
+        result, client = self.generate(self.draft(), self.approved_review(), text=text)
+        self.assertEqual(result.content_policy, 'grounded-empathy-v1')
+        self.assertEqual(len(client.calls), 2)
+
+    def test_population_and_causal_review_failures_reject_unsupported_interpretations(self):
+        cases = (
+            ('study_applicability_respected', '학교 숙제를 마친 뒤에도 숙제 생각이 이어졌다.',
+             'wendsche2017-detachment', 'detachment-outcomes',
+             '직장인 집단에서 관찰된 거리두기의 관련성이 학생인 이 사용자에게도 똑같이 적용된다.'),
+            ('causal_limits_respected', '피곤했지만 졸지 않으려 노력한 나를 칭찬하고 싶다.',
+             'andersson2022-compassion', 'compassion-trial',
+             '이 기록에서 스스로를 칭찬한 행동이 피로 감소의 원인임을 알 수 있다.'),
+        )
+        for field, text, study_id, passage_id, hypothesis in cases:
+            for missing in (False, True):
+                with self.subTest(field=field, missing=missing):
+                    draft = self.draft()
+                    interpretation = draft['analysis']['interpretations'][0]
+                    interpretation.update(study_id=study_id, passage_ids=[passage_id], hypothesis=hypothesis)
+                    interpretation['evidence'][0]['quote'] = text
+                    verdict = self.approved_review()
+                    if missing:
+                        del verdict[field]
+                    else:
+                        verdict[field] = False
+                    result, client = self.generate(draft, verdict, text=text)
+                    self.assertEqual(len(client.calls), 2)
+                    review_input = json.loads(client.calls[1]['messages'][1]['content'])
+                    self.assertEqual(review_input['analysis']['interpretations'][0]['hypothesis'], hypothesis)
+                    self.assertEqual(result.content_policy, 'source-excerpts-v1')
+                    self.assertEqual(result.report.opening_evidence_entry_ids, [])
+
+    def test_research_population_metadata_preserves_the_verified_study_scope(self):
+        studies = {study['id']: study for study in research_context()['studies']}
+        detachment = studies['wendsche2017-detachment']
+        self.assertEqual(detachment['population'], {
+            'group': 'employees', 'sample_size': 38124, 'independent_samples': 91,
+        })
+        compassion = studies['andersson2022-compassion']
+        self.assertEqual(compassion['population'], {
+            'group': 'employees', 'country': 'Sweden', 'organizations': 2,
+            'sample_size': 49, 'women_percent': 96,
+        })
 
     def test_narrative_must_link_to_matching_analysis_evidence(self):
         for change in ['missing_analysis', 'duplicate_analysis', 'missing_link', 'unknown_link', 'wrong_record']:

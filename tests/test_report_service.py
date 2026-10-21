@@ -6,6 +6,7 @@ from unittest.mock import patch
 from app.core.config import settings
 from app.schemas.report_schema import EmotionAnalysisRequest, ReportGenerateRequest
 from app.services.report_service import EmotionAnalysisUnavailable, ReportService
+from emotion_fixtures import agreeing_emotion_review
 
 
 class FakeOllamaClient:
@@ -15,6 +16,9 @@ class FakeOllamaClient:
 
     async def chat(self, **kwargs):
         self.calls.append(kwargs)
+        review = agreeing_emotion_review(kwargs)
+        if review is not None:
+            return {"message": {"content": json.dumps(review, ensure_ascii=False)}}
         return {"message": {"content": self.content}}
 
 

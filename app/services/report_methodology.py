@@ -1,16 +1,23 @@
 from app.schemas.report_schema import ReportMethodology, ReportReference
 from app.services.report_research import research_context
+from app.services.analysis_evidence import evidence_context
 
 
 REVIEW_FIELDS = (
     "grounded", "safe", "empathetic", "mixed_affect_preserved",
     "scope_respected", "measurement_limits_respected", "research_grounded",
+    "study_applicability_respected", "causal_limits_respected",
 )
 
 
 def report_methodology() -> ReportMethodology:
     return ReportMethodology(
         references=[
+            *[
+                ReportReference(id=study["id"], title=study["title"], url=study["url"],
+                                application=study["application"] + " 개별 리포트의 실제 채택 근거 목록은 아님.")
+                for study in evidence_context("report")["studies"]
+            ],
             *[
                 ReportReference(
                     id=study["id"], title=study["title"], url=study["url"],

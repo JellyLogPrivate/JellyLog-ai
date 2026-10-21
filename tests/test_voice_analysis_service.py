@@ -8,6 +8,7 @@ import wave
 from unittest.mock import patch
 
 from app.services.voice_analysis_service import VoiceAnalysisError, VoiceAnalysisService
+from app.services.analysis_evidence import evidence_context
 from audio_fixtures import make_m4a_recording
 
 
@@ -170,11 +171,59 @@ class VoiceAnalysisServiceTests(unittest.TestCase):
 
     def test_evidence_and_parameters_are_attached_to_measurements(self) -> None:
         result = self.service.analyze(self._wav_bytes(self._tone(180, 2)), "wav")
-        self.assertEqual(result.analysis_version, "descriptive-acoustics-v2")
+        self.assertEqual(result.analysis_version, "descriptive-acoustics-v3")
         self.assertEqual(result.methodology.interpretation_scope, "descriptive_only")
         self.assertEqual(result.methodology.parameters["long_pause_seconds"], self.service.LONG_PAUSE_SECONDS)
-        self.assertEqual(len(result.methodology.references), 3)
+        self.assertEqual({ref.id for ref in result.methodology.references}, {
+            "eyben2016-gemaps", "mundt2012-vocal", "dejong2009-rate",
+            "fisher2018-individual-generalization", "menne2026-speech-transfer",
+        })
         self.assertTrue(all(ref.url.startswith("https://") for ref in result.methodology.references))
+        references = {reference.id: reference for reference in result.methodology.references}
+        for study in evidence_context("voice")["studies"]:
+            self.assertEqual(references[study["id"]].application, study["application"])
+            self.assertIn(study["limits"], result.methodology.limitations)
+
+    def test_sparse_pitch_estimates_remain_missing_and_lower_quality(self) -> None:
+        content = self._wav_bytes(self._tone(180, 2))
+        for valid_count in (0, 1, 2):
+            with self.subTest(valid_count=valid_count):
+                estimates = iter([180.0] * valid_count)
+                with patch.object(self.service, "_estimate_pitch", side_effect=lambda *_: next(estimates, None)) as estimator:
+                    result = self.service.analyze(content, "wav")
+                self.assertIsNone(result.metrics.pitch_median_hz)
+                self.assertIsNone(result.metrics.pitch_range_hz)
+                self.assertEqual(result.quality, "low")
+                self.assertTrue(any("피치 중앙값과 변화폭" in note for note in result.quality_notes))
+                self.assertEqual(result.methodology.parameters["pitch_valid_frame_count"], valid_count)
+                self.assertEqual(result.methodology.parameters["pitch_sampled_frame_count"], estimator.call_count)
+                self.assertEqual(result.methodology.parameters["minimum_valid_pitch_frames"], 3)
+
+    def test_three_valid_pitch_estimates_support_both_descriptive_metrics(self) -> None:
+        estimates = iter([160.0, 180.0, 200.0])
+        with patch.object(self.service, "_estimate_pitch", side_effect=lambda *_: next(estimates, None)) as estimator:
+            result = self.service.analyze(self._wav_bytes(self._tone(180, 2)), "wav")
+        self.assertEqual(result.metrics.pitch_median_hz, 180.0)
+        self.assertEqual(result.metrics.pitch_range_hz, 32.0)
+        self.assertEqual(result.quality, "good")
+        self.assertEqual(result.methodology.parameters["pitch_valid_frame_count"], 3)
+        self.assertEqual(result.methodology.parameters["pitch_sampled_frame_count"], estimator.call_count)
+        self.assertEqual(result.methodology.clinical_validation, "not_validated")
+
+    def test_pitch_counts_record_actual_bounded_sampling_and_silence(self) -> None:
+        content = self._wav_bytes(self._tone(180, 5))
+        with patch.object(self.service, "_estimate_pitch", return_value=180.0) as estimator:
+            result = self.service.analyze(content, "wav")
+        parameters = result.methodology.parameters
+        self.assertEqual(parameters["pitch_sampled_frame_count"], estimator.call_count)
+        self.assertEqual(parameters["pitch_valid_frame_count"], estimator.call_count)
+        self.assertLessEqual(estimator.call_count, parameters["pitch_max_sampled_frames"])
+        self.assertGreater(estimator.call_count, 3)
+        silence = self.service.analyze(self._wav_bytes([0] * self.SAMPLE_RATE), "wav")
+        self.assertEqual(silence.methodology.parameters["pitch_sampled_frame_count"], 0)
+        self.assertEqual(silence.methodology.parameters["pitch_valid_frame_count"], 0)
+        self.assertIsNone(silence.metrics.pitch_median_hz)
+        self.assertEqual(silence.quality, "insufficient")
 
     def test_overall_rate_includes_pauses_while_legacy_rate_excludes_them(self) -> None:
         samples = self._tone(180, 1) + [0] * self.SAMPLE_RATE + self._tone(210, 1)
