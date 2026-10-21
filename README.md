@@ -50,6 +50,8 @@ export MAX_CONCURRENT_LLM_CALLS=1
 export LLM_QUEUE_TIMEOUT_SECONDS=2
 ```
 
+논문 검색은 production/staging에서 기본 활성화되며, 요청당 0.8초 제한과 캐시를 사용함. 서버 시작 시 백그라운드로 기능별 일반 주제의 초록을 사전 검색하고 개인 기록은 검색에 보내지 않음. local에서 사용하려면 `LIVE_RESEARCH_ENABLED=true`로 설정함. 검색 실패·지연 시 검토된 자료집으로 계속함. 설정과 한계는 [공통 분석 근거](docs/analysis-evidence.md#빠른-검색과-캐시) 참고함.
+
 현재 로컬 Ollama/Gemma 요청 경로는 비활성화되어 있으며, `GEMINI_API_KEY` 값은 형식을 하드코딩해 제한하지 않고 Gemini SDK에 그대로 전달함.
 
 로컬 개발도 아래처럼 `APP_ENV=local`을 명시해야 함. 설정하지 않으면 안전을 위해 production으로 처리되며 내부 인증 키 없이는 서버가 시작되지 않음. 외부 배포 전에는 `APP_ENV=staging` 또는 `APP_ENV=production`과 내부 인증 키 설정 필요함.

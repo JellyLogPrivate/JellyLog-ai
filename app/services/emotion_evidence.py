@@ -62,11 +62,11 @@ def apply_evidence_review(data: EmotionAnalysisData, sources: dict[str, str], ra
         return None
 
 
-async def review_emotion_evidence(*, client, semaphore, entries, data, deadline, attempt):
+async def review_emotion_evidence(*, client, semaphore, entries, data, deadline, attempt, research_library=None):
     if all(entry.analysis_status == "insufficient_context" for entry in data.entries):
         return data
     context = json.dumps({
-        "research_library": evidence_context("emotion"),
+        "research_library": research_library if research_library is not None else evidence_context("emotion"),
         "entries": [{"id": entry.id, "text": entry.text} for entry in entries],
         "candidate_analysis": data.model_dump(),
     }, ensure_ascii=False, separators=(",", ":"))

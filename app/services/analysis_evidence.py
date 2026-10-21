@@ -95,3 +95,15 @@ def evidence_context(domain: str) -> dict[str, object]:
             "studies": [_STUDIES[study_id] for study_id in _DOMAIN_STUDIES[domain]],
         }
     )
+
+
+def add_live_evidence(library: dict, result: dict) -> dict:
+    """Freeze retrieved abstracts with the reviewed library for one request."""
+    snapshot = deepcopy(library)
+    snapshot["live_search"] = {key: result[key] for key in ("version", "status", "scope", "retrieval") if key in result}
+    if result.get("status") == "available":
+        known_ids = {study["id"] for study in snapshot["studies"]}
+        snapshot["studies"].extend(deepcopy([
+            study for study in result.get("studies", []) if study["id"] not in known_ids
+        ]))
+    return snapshot

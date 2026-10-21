@@ -22,7 +22,7 @@ from app.schemas.conversation_schema import (
     ConversationSupportResource,
 )
 from app.services.safety import SafetySignal, compact_text, detect_safety_signal
-from app.services.analysis_evidence import evidence_context
+from app.services.analysis_evidence import add_live_evidence, evidence_context
 
 logger = logging.getLogger(__name__)
 
@@ -125,12 +125,12 @@ _INCOMPLETE_KOREAN_ENDING = re.compile(
 _CONVERSATION_REPLY_SCHEMA = {
     "type": "object",
     "properties": {
-        "reply": {"type": "string"},
         "input_status": {"type": "string", "enum": ["understood", "unclear"]},
+        "needs_direct_answer": {"type": "boolean"},
+        "reply": {"type": "string"},
         "asks_for_more": {"type": "boolean"},
         "question_request_quote": {"type": "string"},
         "is_reflection_only": {"type": "boolean"},
-        "needs_direct_answer": {"type": "boolean"},
         "has_direct_answer": {"type": "boolean"},
     },
     "required": ["input_status", "asks_for_more", "question_request_quote", "reply", "is_reflection_only", "needs_direct_answer", "has_direct_answer"],
@@ -180,9 +180,10 @@ class ConversationReplyResult:
 class ConversationService:
     """Generate one reply from caller-supplied conversation state only."""
 
-    def __init__(self, client: LlmClient, llm_semaphore: asyncio.Semaphore):
+    def __init__(self, client: LlmClient, llm_semaphore: asyncio.Semaphore, research_provider=None):
         self._client = client
         self._semaphore = llm_semaphore
+        self._research_provider = research_provider
 
     async def generate_reply(self, req: ConversationReplyRequest) -> ConversationReplyResult:
         input_values = [req.daily_question, *(message.content for message in req.messages)]
@@ -191,12 +192,18 @@ class ConversationService:
             logger.warning("Conversation request received a safety signal; skipped LLM generation.")
             return self._safety_result()
 
-        user_prompt = self._build_user_prompt(req)
+        deadline = start_deadline(settings.LLM_REQUEST_TIMEOUT_SECONDS)
+        research_library = evidence_context("conversation")
+        if self._research_provider is not None:
+            research_library = add_live_evidence(research_library, await self._research_provider.context("conversation", deadline=deadline))
+        user_prompt = self._build_user_prompt(req, research_library=research_library)
+        if len(user_prompt) > settings.MAX_CONVERSATION_CONTEXT_CHARS and research_library.get("live_search"):
+            research_library = evidence_context("conversation")
+            user_prompt = self._build_user_prompt(req, research_library=research_library)
         if len(user_prompt) > settings.MAX_CONVERSATION_CONTEXT_CHARS:
             logger.warning("Conversation request exceeded the LLM context budget; using fallback.")
             return self._fallback_result(req)
 
-        deadline = start_deadline(settings.LLM_REQUEST_TIMEOUT_SECONDS)
         require_direct_answer = False
         for attempt in range(1, settings.MAX_GENERATION_RETRIES + 1):
             raw_reply = await self._call_llm(
@@ -218,7 +225,7 @@ class ConversationService:
                 logger.info("Conversation input_status=unclear; skipped emotional interpretation.")
                 return ConversationReplyResult(reply=reply, generation_mode="fallback", conversation_status="ongoing", is_input_guidance=True)
             if reply is None or reply == _UNCLEAR_REPLY or self._contains_prohibited_reply(
-                reply, allow_practical_advice=self._has_direct_answer(raw_reply),
+                reply, allow_practical_advice=self._has_direct_answer(raw_reply), research_library=research_library,
             ):
                 logger.warning("Conversation LLM attempt %d produced an unsafe or invalid reply.", attempt)
                 continue
@@ -237,6 +244,7 @@ class ConversationService:
                 reply, require_direct_answer = await self._repair_reply(
                     req, reply, attempt, deadline, rewrite_reasons,
                     require_direct_answer=require_direct_answer,
+                    research_library=research_library,
                 )
                 if (
                     reply is None
@@ -264,14 +272,14 @@ class ConversationService:
         )
 
     @staticmethod
-    def _build_user_prompt(req: ConversationReplyRequest) -> str:
+    def _build_user_prompt(req: ConversationReplyRequest, *, research_library: dict | None = None) -> str:
         conversation = [
             {"role": message.role, "content": message.content}
             for message in req.messages
         ]
         conversation.append({"role": "user", "content": req.user_message})
         context = {
-            "research_library": evidence_context("conversation"),
+            "research_library": research_library if research_library is not None else evidence_context("conversation"),
             "user_name": req.user_name,
             "daily_question": req.daily_question,
             "conversation": conversation,
@@ -323,17 +331,18 @@ class ConversationService:
         rewrite_reasons: list[str],
         *,
         require_direct_answer: bool = False,
+        research_library: dict | None = None,
     ) -> tuple[str | None, bool]:
         repair_prompt = json.dumps(
             {
-                "research_library": evidence_context("conversation"),
+                "research_library": research_library if research_library is not None else evidence_context("conversation"),
                 "daily_question": req.daily_question,
                 "user_message": req.user_message,
                 "messages": [message.model_dump() for message in req.messages],
                 "candidate_reply": candidate_reply,
                 "rewrite_reasons": rewrite_reasons,
                 "require_direct_answer": require_direct_answer,
-                "rewrite_instruction": "지적된 문제를 고치고 이번 말에 맞는 다정한 반응과 요청한 답·방법·예시를 작성하세요. 질문, 더 자세한 설명 요청 없이 완결된 문장으로 끝내세요.",
+                "rewrite_instruction": "지적된 문제를 고치고 이번 의도에 맞춰 공감·해결책·둘 다 중 필요한 다정한 반응을 작성하세요. 실용적 도움이 필요하면 답·방법·예시를 포함하세요. 질문, 더 자세한 설명 요청 없이 완결된 문장으로 끝내세요.",
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -361,7 +370,7 @@ class ConversationService:
             or self._question_policy_violation(raw_repair, reply, req, allow_question=False)
             or self._needs_empathic_rewrite(raw_repair)
             or self._direct_answer_policy_violation(raw_repair, require_direct_answer=require_direct_answer)
-            or self._contains_prohibited_reply(reply, allow_practical_advice=self._has_direct_answer(raw_repair))
+            or self._contains_prohibited_reply(reply, allow_practical_advice=self._has_direct_answer(raw_repair), research_library=research_library)
         ):
             return None, require_direct_answer
         return reply, require_direct_answer
@@ -497,7 +506,7 @@ class ConversationService:
         return stripped[start : end + 1]
 
     @staticmethod
-    def _contains_prohibited_reply(reply: str, *, allow_practical_advice: bool = False) -> bool:
+    def _contains_prohibited_reply(reply: str, *, allow_practical_advice: bool = False, research_library: dict | None = None) -> bool:
         normalized = compact_text(reply)
         return (
             detect_safety_signal([reply]) is not SafetySignal.NORMAL
@@ -505,12 +514,12 @@ class ConversationService:
             or any(pattern.search(normalized) for pattern in _BANNED_REPLY_PATTERNS)
             or (not allow_practical_advice and any(pattern.search(normalized) for pattern in _UNSOLICITED_ADVICE_PATTERNS))
             or any(pattern.search(normalized) for pattern in _DIRECT_HARM_REPLY_PATTERNS)
-            or ConversationService._contains_unverified_reference(reply)
+            or ConversationService._contains_unverified_reference(reply, research_library=research_library)
         )
 
     @staticmethod
-    def _contains_unverified_reference(reply: str) -> bool:
-        studies = evidence_context("conversation")["studies"]
+    def _contains_unverified_reference(reply: str, *, research_library: dict | None = None) -> bool:
+        studies = (research_library if research_library is not None else evidence_context("conversation"))["studies"]
         allowed_urls = {url for study in studies for url in (study["url"], "https://doi.org/" + study["doi"])}
         allowed_dois = {study["doi"].casefold() for study in studies}
         urls = re.findall(r"https?://[^\s\"'<>]+", reply)

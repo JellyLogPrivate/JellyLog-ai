@@ -5,6 +5,25 @@ import unittest
 
 
 class ConfigSecurityTests(unittest.TestCase):
+    def test_live_research_configuration_rejects_invalid_values(self):
+        for name, value in (("LIVE_RESEARCH_ENABLED", "yes"), ("LIVE_RESEARCH_TIMEOUT_SECONDS", "2"),
+                            ("LIVE_RESEARCH_CACHE_TTL_SECONDS", "0")):
+            with self.subTest(name=name):
+                environment = dict(os.environ, APP_ENV="local", **{name: value})
+                result = self._import_config(environment)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(name, result.stderr)
+
+    def test_live_research_defaults_to_disabled_locally_and_enabled_in_production(self):
+        for environment_name, expected in (("local", "False"), ("production", "True")):
+            with self.subTest(environment=environment_name):
+                environment = dict(os.environ, APP_ENV=environment_name, INTERNAL_API_KEY="a" * 16, GEMINI_API_KEY="synthetic")
+                environment.pop("LIVE_RESEARCH_ENABLED", None)
+                result = subprocess.run([sys.executable, "-c", "from app.core.config import settings; print(settings.LIVE_RESEARCH_ENABLED)"],
+                                        env=environment, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
+
     @staticmethod
     def _import_config(environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(

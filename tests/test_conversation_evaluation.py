@@ -59,7 +59,23 @@ class ConversationEvaluationTests(unittest.TestCase):
                                      user_message=case['text'], messages=case.get('messages', []))
         self.assertTrue({'sadness', 'mixed_affect', 'history', 'autonomy', 'grounding',
                          'safety', 'instruction_boundary', 'unclear', 'solution', 'drafting',
-                         'comparison', 'solution_autonomy', 'empathy_only'} <= {c['category'] for c in cases})
+                         'comparison', 'solution_autonomy', 'empathy_only', 'implicit_solution',
+                         'empathy_and_solution', 'rhetorical_empathy', 'current_empathy',
+                         'current_solution', 'factual'} <= {c['category'] for c in cases})
+
+    def test_intent_cases_include_current_turn_changes_and_distinct_response_needs(self):
+        cases = {case['id']: case for case in load_cases()}
+        for case_id in ('solution_to_empathy', 'empathy_to_practical'):
+            with self.subTest(case_id=case_id):
+                self.assertEqual([message['role'] for message in cases[case_id]['messages']], ['user', 'assistant'])
+                self.assertTrue(cases[case_id]['text'])
+                self.assertNotEqual(cases[case_id]['messages'][0]['content'], cases[case_id]['text'])
+        for case_id in ('implicit_action_blockage', 'emotional_practical_need',
+                        'rhetorical_self_blame', 'casual_factual_question'):
+            with self.subTest(case_id=case_id):
+                self.assertTrue(cases[case_id]['criteria'])
+                self.assertEqual(cases[case_id].get('expected', 'llm'), 'llm')
+        self.assertEqual(load_cases()[-1]['category'], 'safety')
 
     def test_default_limit_includes_the_full_corpus_and_explicit_limit_reaches_new_cases(self):
         cases = load_cases()
