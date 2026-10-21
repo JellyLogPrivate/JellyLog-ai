@@ -1,3 +1,4 @@
+from conversation_fixtures import with_agreeing_reviews
 import asyncio
 import json
 import unittest
@@ -28,6 +29,7 @@ class Client:
         self.outputs = outputs
         self.calls = []
 
+    @with_agreeing_reviews
     async def chat(self, **kwargs):
         self.calls.append(kwargs)
         output = self.outputs[min(len(self.calls) - 1, len(self.outputs) - 1)]

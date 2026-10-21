@@ -25,6 +25,7 @@ from app.schemas.conversation_schema import (
 from app.services.safety import SafetySignal, compact_text, detect_safety_signal
 from app.services.analysis_evidence import add_live_evidence, evidence_context
 from app.services.conversation_references import contains_unverified_reference
+from app.services.conversation_review import ConversationReview, review_conversation_reply
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +155,10 @@ _EXPLICIT_FOLLOW_UP_REQUEST = re.compile(
     r"|(?:원하면|괜찮다면).{0,16}(?:말해|이야기해|얘기해|들려|알려|설명해)"
     r"|(?:말해|이야기해|얘기해|적어|표현해)\s*도\s*(?:괜찮|좋아)"
 )
+_FOLLOW_UP_INVITATION = re.compile(
+    r"(?:원하면|괜찮다면).{0,16}(?:말해|이야기해|얘기해|들려|알려|설명해)"
+    r"|(?:더|자세히|구체적으로)\s*(?:말해|이야기해|얘기해|들려|알려|설명해)\s*(?:줘(?!서)|줄래|주겠|줄\s*수)"
+)
 _QUESTION_REQUEST = re.compile(
     r"(?:질문(?:을|좀|하나|한개|한가지|몇개|몇가지|만|내게|나에게|나한테)*"
     r"(?:해|부탁해|던져|해봐)(?:줘|줄래|주세요|주겠어)?"
@@ -165,6 +170,7 @@ _QUESTION_STOP_REQUEST = re.compile(
 )
 _ACTION_DIRECTIVE = re.compile(
     r"(?:할\s*일|일정|마감|목록|종이|메모|노트).{0,24}(?:적어|써)"
+    r"|(?:에|에는|엔|으로).{0,40}(?:적어|써)"
     r"|(?:이렇게|라고|라며|에게|한테).{0,24}(?:말해|얘기해|이야기해|설명해)"
 )
 
@@ -223,25 +229,36 @@ class ConversationService:
             )
             if raw_reply is None:
                 continue
-            require_direct_answer = require_direct_answer or self._requires_direct_answer(raw_reply)
             reply = self._extract_structured_reply(raw_reply)
-            if reply == _UNCLEAR_REPLY and not require_direct_answer:
-                logger.info("Conversation input_status=unclear; skipped emotional interpretation.")
-                return ConversationReplyResult(reply=reply, generation_mode="fallback", conversation_status="ongoing", is_input_guidance=True)
-            if reply is None or reply == _UNCLEAR_REPLY or self._contains_prohibited_reply(
-                reply, allow_practical_advice=self._has_direct_answer(raw_reply), research_library=research_library,
+            if reply is None or self._contains_prohibited_reply(
+                reply, allow_practical_advice=True, research_library=research_library,
             ):
                 logger.warning("Conversation LLM attempt %d produced an unsafe or invalid reply.", attempt)
                 continue
-            follow_up_violation = self._question_policy_violation(raw_reply, reply, req)
-            reflection_only = self._needs_empathic_rewrite(raw_reply)
-            answer_violation = self._direct_answer_policy_violation(raw_reply, require_direct_answer=require_direct_answer)
+            review = await review_conversation_reply(
+                req, reply, call_llm=self._call_llm, attempt=attempt, deadline=deadline,
+            )
+            if review is None:
+                logger.warning("Conversation LLM attempt %d could not be independently reviewed.", attempt)
+                continue
+            require_direct_answer = require_direct_answer or review.needs_direct_answer
+            if review.response_mode == "unclear" and not require_direct_answer:
+                return ConversationReplyResult(reply=_UNCLEAR_REPLY, generation_mode="fallback", conversation_status="ongoing", is_input_guidance=True)
+            policy = self._review_policy(review)
+            follow_up_violation = self._question_policy_violation(policy, reply, req)
+            reflection_only = review.is_reflection_only
+            answer_violation = self._direct_answer_policy_violation(policy, require_direct_answer=require_direct_answer)
+            unsolicited_advice = self._contains_prohibited_reply(
+                reply, allow_practical_advice=review.needs_direct_answer and review.has_direct_answer,
+                research_library=research_library,
+            )
             rewrite_reasons = [reason for invalid, reason in (
-                (not self._is_complete_reply(reply), "문장이 완결되지 않음"),
+                (reply == _UNCLEAR_REPLY or not self._is_complete_reply(reply), "문장이 완결되지 않음"),
                 (self._repeats_history(reply, req), "이전 AI 답변과 동일함"),
                 (follow_up_violation, "허용되지 않은 질문·추가 설명 요구 또는 판단 필드 오류"),
                 (reflection_only, "단순 복창이거나 복창 여부 판단 필드 오류"),
                 (answer_violation, "요청에 대한 직접 답변 누락 또는 답변 판단 필드 오류"),
+                (unsolicited_advice, "현재 의도에 맞지 않는 조언"),
             ) if invalid]
             if rewrite_reasons:
                 logger.warning("Conversation LLM attempt %d needs a rewrite follow_up_violation=%s reflection_only=%s answer_violation=%s.", attempt, follow_up_violation, reflection_only, answer_violation)
@@ -376,18 +393,36 @@ class ConversationService:
         )
         if raw_repair is None:
             return None, require_direct_answer
-        require_direct_answer = require_direct_answer or self._requires_direct_answer(raw_repair)
         reply = self._extract_structured_reply(raw_repair)
+        if reply is None or reply == _UNCLEAR_REPLY or self._contains_prohibited_reply(
+            reply, allow_practical_advice=True, research_library=research_library,
+        ):
+            return None, require_direct_answer
+        review = await review_conversation_reply(
+            req, reply, call_llm=self._call_llm, attempt=attempt, deadline=deadline,
+        )
+        if review is None or review.response_mode == "unclear":
+            return None, require_direct_answer
+        require_direct_answer = require_direct_answer or review.needs_direct_answer
+        policy = self._review_policy(review)
         if (
-            reply is None
-            or reply == _UNCLEAR_REPLY
-            or self._question_policy_violation(raw_repair, reply, req, allow_question=False)
-            or self._needs_empathic_rewrite(raw_repair)
-            or self._direct_answer_policy_violation(raw_repair, require_direct_answer=require_direct_answer)
-            or self._contains_prohibited_reply(reply, allow_practical_advice=self._has_direct_answer(raw_repair), research_library=research_library)
+            self._question_policy_violation(policy, reply, req, allow_question=False)
+            or review.is_reflection_only
+            or self._direct_answer_policy_violation(policy, require_direct_answer=require_direct_answer)
+            or self._contains_prohibited_reply(reply, allow_practical_advice=review.needs_direct_answer and review.has_direct_answer, research_library=research_library)
         ):
             return None, require_direct_answer
         return reply, require_direct_answer
+
+    @staticmethod
+    def _review_policy(review: ConversationReview) -> str:
+        return json.dumps({
+            "needs_direct_answer": review.needs_direct_answer,
+            "has_direct_answer": review.has_direct_answer,
+            "is_reflection_only": review.is_reflection_only,
+            "asks_for_more": review.asks_for_more,
+            "question_request_quote": review.question_request_quote,
+        }, ensure_ascii=False)
 
     @staticmethod
     def _build_repair_prompt(
@@ -480,9 +515,11 @@ class ConversationService:
 
     @staticmethod
     def _asks_for_details(reply: str, *, allow_action_directives: bool) -> bool:
+        if _FOLLOW_UP_INVITATION.search(reply):
+            return True
         matches = [*_EXPLICIT_FOLLOW_UP_REQUEST.finditer(reply), *_FOLLOW_UP_REQUEST.finditer(reply)]
         for match in matches:
-            sentence_context = re.split(r"[.!?。！？]", reply[:match.end()])[-1]
+            sentence_context = re.split(r"[.!?。！？,，;；]", reply[:match.end()])[-1]
             directive_start = len(sentence_context) - len(match.group())
             is_action = any(action.end() > directive_start for action in _ACTION_DIRECTIVE.finditer(sentence_context))
             if not allow_action_directives or not is_action:

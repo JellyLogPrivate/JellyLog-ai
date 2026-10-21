@@ -57,7 +57,7 @@ SYSTEM_CONVERSATION_REPAIR_PROMPT = _CONVERSATION_CORE + """
 직접 답이 필요한 요청은 공감으로 바꾸지 말고 실제 답·방법·예시를 포함하세요. require_direct_answer=true이면 needs_direct_answer도 true로 유지하세요.
 """
 
-PROMPT_VERSION = "conversation-intent-adaptive-v3"
+PROMPT_VERSION = "conversation-intent-reviewed-v4"
 
 
 

@@ -1,3 +1,4 @@
+from conversation_fixtures import with_agreeing_reviews
 import asyncio
 import json
 import unittest
@@ -25,6 +26,7 @@ class Client:
         self.outputs = iter(outputs)
         self.calls = []
 
+    @with_agreeing_reviews
     async def chat(self, **kwargs):
         self.calls.append(kwargs)
         return {"message": {"content": json.dumps(next(self.outputs), ensure_ascii=False)}}

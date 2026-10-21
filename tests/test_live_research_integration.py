@@ -1,3 +1,4 @@
+from conversation_fixtures import with_agreeing_reviews
 import asyncio
 from copy import deepcopy
 import json
@@ -38,6 +39,7 @@ class Client:
         self.calls = []
         self.mutate = mutate
 
+    @with_agreeing_reviews
     async def chat(self, **kwargs):
         self.calls.append(kwargs)
         if self.mutate:

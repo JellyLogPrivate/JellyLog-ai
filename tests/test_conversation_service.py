@@ -1,3 +1,4 @@
+from conversation_fixtures import with_agreeing_reviews
 import asyncio
 import json
 import unittest
@@ -23,6 +24,7 @@ class FakeOllamaClient:
             return json.loads(content)
         return json.loads(content.split("[대화 데이터]\n", 1)[1].split("\n\n", 1)[0])
 
+    @with_agreeing_reviews
     async def chat(self, **kwargs):
         self.calls.append(kwargs)
         if kwargs.get("format") is not None:
@@ -90,6 +92,7 @@ class ConversationServiceTests(unittest.TestCase):
         previous = "그랬구나. 잠깐 쉬는 시간은 어땠어?"
 
         class RepeatingClient(FakeOllamaClient):
+            @with_agreeing_reviews
             async def chat(self, **kwargs):
                 if '"candidate_reply"' in kwargs["messages"][1]["content"]:
                     self.calls.append(kwargs)
@@ -189,6 +192,7 @@ class ConversationServiceTests(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls: list[dict] = []
 
+            @with_agreeing_reviews
             async def chat(self, **kwargs):
                 self.calls.append(kwargs)
                 if len(self.calls) == 1:
@@ -228,6 +232,7 @@ class ConversationServiceTests(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls: list[dict] = []
 
+            @with_agreeing_reviews
             async def chat(self, **kwargs):
                 self.calls.append(kwargs)
                 if len(self.calls) == 1:
@@ -264,6 +269,7 @@ class ConversationServiceTests(unittest.TestCase):
 
     def test_accepts_a_code_fenced_minimal_structured_reply(self) -> None:
         class MinimalStructuredClient:
+            @with_agreeing_reviews
             async def chat(self, **_kwargs):
                 return {
                     "message": {
@@ -315,6 +321,7 @@ class ConversationServiceTests(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls: list[dict] = []
 
+            @with_agreeing_reviews
             async def chat(self, **kwargs):
                 self.calls.append(kwargs)
                 if '"candidate_reply"' not in kwargs["messages"][1]["content"]:
@@ -391,6 +398,7 @@ class ConversationServiceTests(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls = 0
 
+            @with_agreeing_reviews
             async def chat(self, **_kwargs):
                 self.calls += 1
                 await asyncio.sleep(1)
