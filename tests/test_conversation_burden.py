@@ -14,7 +14,8 @@ from app.core.config import settings
 
 def draft(reply, *, asks=False, quote="", status="understood", reflection_only=False):
     return {"input_status": status, "asks_for_more": asks,
-            "question_request_quote": quote, "reply": reply, "is_reflection_only": reflection_only}
+            "question_request_quote": quote, "reply": reply, "is_reflection_only": reflection_only,
+            "needs_direct_answer": False, "has_direct_answer": False}
 
 
 class Client:

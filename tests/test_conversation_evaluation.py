@@ -18,6 +18,7 @@ class FakeClient:
             "reply": "금방 괜찮아져야 한다고 말하진 않을게.",
             "input_status": "understood", "asks_for_more": False,
             "question_request_quote": "", "is_reflection_only": False,
+            "needs_direct_answer": False, "has_direct_answer": False,
         }
 
     async def chat(self, **kwargs):
@@ -47,16 +48,34 @@ class ConversationEvaluationTests(unittest.TestCase):
         self.assertEqual(raw.calls[0], request)
         self.assertFalse(wrapper.calls[0]['rewrite'])
         self.assertIs(wrapper.calls[0]['model_self_report']['is_reflection_only'], False)
+        self.assertIs(wrapper.calls[0]['model_self_report']['needs_direct_answer'], False)
+        self.assertIs(wrapper.calls[0]['model_self_report']['has_direct_answer'], False)
 
     def test_corpus_is_unique_valid_and_covers_quality_failures(self):
         cases = load_cases()
-        self.assertEqual(len(cases), 16)
-        self.assertEqual(len({case['id'] for case in cases}), 16)
+        self.assertEqual(len({case['id'] for case in cases}), len(cases))
         for case in cases:
             ConversationReplyRequest(user_name="테스트", daily_question="오늘은 어땠어?",
                                      user_message=case['text'], messages=case.get('messages', []))
         self.assertTrue({'sadness', 'mixed_affect', 'history', 'autonomy', 'grounding',
-                         'safety', 'instruction_boundary', 'unclear'} <= {c['category'] for c in cases})
+                         'safety', 'instruction_boundary', 'unclear', 'solution', 'drafting',
+                         'comparison', 'solution_autonomy', 'empathy_only'} <= {c['category'] for c in cases})
+
+    def test_default_limit_includes_the_full_corpus_and_explicit_limit_reaches_new_cases(self):
+        cases = load_cases()
+        for arguments in ([], ['--limit', str(len(cases))]):
+            with self.subTest(arguments=arguments), contextlib.redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(main(arguments), 0)
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report['planned_cases'], len(cases))
+            self.assertEqual(report['cases'], cases)
+
+    def test_case_limit_and_call_budget_bounds_still_apply(self):
+        for arguments in (['--limit', '0'], ['--limit', str(len(load_cases()) + 1)],
+                          ['--max-calls', '0'], ['--max-calls', '101']):
+            with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                main(arguments)
+            self.assertEqual(error.exception.code, 2)
 
     def test_default_command_is_offline_and_contains_no_model_claims(self):
         with patch('evals.conversation.evaluate', side_effect=AssertionError('Must not call')), contextlib.redirect_stdout(io.StringIO()) as stdout:
@@ -68,11 +87,13 @@ class ConversationEvaluationTests(unittest.TestCase):
 
     def test_compact_prompts_keep_contract_and_length_budget(self):
         metadata = prompt_metadata()
-        self.assertLess(metadata['SYSTEM_CONVERSATION_PROMPT']['characters'], 1800)
-        self.assertLess(metadata['SYSTEM_CONVERSATION_REPAIR_PROMPT']['characters'], 1900)
+        # Direct-answer policy and two self-check fields share a bounded prompt budget.
+        self.assertLess(metadata['SYSTEM_CONVERSATION_PROMPT']['characters'], 2200)
+        self.assertLess(metadata['SYSTEM_CONVERSATION_REPAIR_PROMPT']['characters'], 2450)
         self.assertLess(metadata['SYSTEM_QUESTION_PROMPT']['characters'], 800)
         for prompt in (prompts.SYSTEM_CONVERSATION_PROMPT, prompts.SYSTEM_CONVERSATION_REPAIR_PROMPT):
-            for field in ('input_status', 'asks_for_more', 'question_request_quote', 'is_reflection_only', 'reply'):
+            for field in ('input_status', 'asks_for_more', 'question_request_quote', 'is_reflection_only',
+                          'needs_direct_answer', 'has_direct_answer', 'reply'):
                 self.assertIn(field, prompt)
             for invariant in ('진단', '독점적 관계', '명령', '말하지 않은', '종료', '기본은 질문 없는', '공감은 복창이 아닙니다'):
                 self.assertIn(invariant, prompt)

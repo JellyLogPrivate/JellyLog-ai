@@ -39,6 +39,8 @@ class FakeOllamaClient:
                             "input_status": "understood",
                             "asks_for_more": False,
                             "is_reflection_only": False,
+                            "needs_direct_answer": False,
+                            "has_direct_answer": False,
                             "question_request_quote": "",
                         },
                         ensure_ascii=False,
@@ -91,7 +93,7 @@ class ConversationServiceTests(unittest.TestCase):
             async def chat(self, **kwargs):
                 if '"candidate_reply"' in kwargs["messages"][1]["content"]:
                     self.calls.append(kwargs)
-                    return {"message": {"content": json.dumps({"input_status": "understood", "asks_for_more": False, "is_reflection_only": False, "question_request_quote": "", "reply": "편안한 틈이 생겼다니 반가워."})}}
+                    return {"message": {"content": json.dumps({"input_status": "understood", "asks_for_more": False, "is_reflection_only": False, "needs_direct_answer": False, "has_direct_answer": False, "question_request_quote": "", "reply": "편안한 틈이 생겼다니 반가워."})}}
                 return await super().chat(**kwargs)
 
         client = RepeatingClient(previous)
@@ -203,6 +205,8 @@ class ConversationServiceTests(unittest.TestCase):
                                 "input_status": "understood",
                                 "asks_for_more": False,
                                 "is_reflection_only": False,
+                                "needs_direct_answer": False,
+                                "has_direct_answer": False,
                                 "question_request_quote": "",
                             },
                             ensure_ascii=False,
@@ -240,6 +244,8 @@ class ConversationServiceTests(unittest.TestCase):
                                 "input_status": "understood",
                                 "asks_for_more": False,
                                 "is_reflection_only": False,
+                                "needs_direct_answer": False,
+                                "has_direct_answer": False,
                                 "question_request_quote": "",
                             },
                             ensure_ascii=False,
@@ -263,7 +269,7 @@ class ConversationServiceTests(unittest.TestCase):
                     "message": {
                         "content": (
                             "```json\n"
-                            '{"input_status":"understood","asks_for_more":false,"is_reflection_only":false,"question_request_quote":"","reply":"맛있게 먹었길 바라."}'
+                            '{"input_status":"understood","asks_for_more":false,"is_reflection_only":false,"needs_direct_answer":false,"has_direct_answer":false,"question_request_quote":"","reply":"맛있게 먹었길 바라."}'
                             "\n```"
                         )
                     }
@@ -324,13 +330,15 @@ class ConversationServiceTests(unittest.TestCase):
                                     "input_status": "understood",
                                     "asks_for_more": False,
                                     "is_reflection_only": False,
+                                    "needs_direct_answer": False,
+                                    "has_direct_answer": False,
                                     "question_request_quote": "",
                                 },
                                 ensure_ascii=False,
                             )
                         }
                     }
-                return {"message": {"content": json.dumps({"input_status": "understood", "asks_for_more": False, "is_reflection_only": False, "question_request_quote": "", "reply": "맛있게 먹었길 바라."})}}
+                return {"message": {"content": json.dumps({"input_status": "understood", "asks_for_more": False, "is_reflection_only": False, "needs_direct_answer": False, "has_direct_answer": False, "question_request_quote": "", "reply": "맛있게 먹었길 바라."})}}
 
         client = RepairClient()
         service = ConversationService(client=client, llm_semaphore=asyncio.Semaphore(1))
