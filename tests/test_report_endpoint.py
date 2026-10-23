@@ -57,6 +57,22 @@ class EmotionFakeOllamaClient:
 
 
 class ReportEndpointTests(unittest.TestCase):
+    def test_generates_a_report_when_all_records_lack_emotion_evidence(self) -> None:
+        payload = {
+            "period": {"start_date": "2026-08-01", "end_date": "2026-08-31"},
+            "entries": [
+                {"id": "1", "date": "2026-08-01", "text": "ㅋㅋ", "analysis_status": "insufficient_context"},
+                {"id": "2", "date": "2026-08-02", "text": "밥 먹었어", "analysis_status": "insufficient_context"},
+            ],
+        }
+        fake_client = FakeOllamaClient()
+        with TestClient(app) as client:
+            client.app.state.report_service = ReportService(fake_client, asyncio.Semaphore(1))
+            response = client.post("/api/v1/reports/generate", json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["data"]["coverage"]["entry_count"], 2)
+        self.assertEqual(response.json()["data"]["coverage"]["text_entry_count"], 2)
+
     def test_analyzes_emotion_strengths_from_answer_text(self) -> None:
         payload = {
             "entries": [
