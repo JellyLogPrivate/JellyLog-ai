@@ -126,7 +126,7 @@ class ReportEntry(ReportSchema):
     question: str | None = Field(default=None, max_length=300)
     text: str | None = Field(default=None, max_length=1_500)
     analysis_status: Literal["analyzable", "insufficient_context"] | None = Field(
-        default=None, description="내부 서버가 감정 분석 API에서 확인한 상태. 생략하면 AI 서버에서 확인함",
+        default=None, description="호환용 감정 수치 근거 상태. 리포트 생성 시 기록을 제외하는 기준으로 사용하지 않음",
     )
     self_check: SelfCheck | None = None
     emotion_tags: list[str] = Field(default_factory=list, max_length=5)

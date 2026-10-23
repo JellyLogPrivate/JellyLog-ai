@@ -194,7 +194,6 @@ class ReportService:
             return self._safety_response(req, coverage, voice_observation)
 
         deadline = start_deadline(settings.REPORT_REQUEST_TIMEOUT_SECONDS)
-        req = await self._filter_analyzable_records(req, deadline)
         voice_observation = self._build_voice_observation(req)
         coverage = self._build_coverage(req, voice_observation)
 
@@ -244,22 +243,6 @@ class ReportService:
             logger.warning("Report LLM attempt %d produced an unsafe or invalid result.", attempt)
 
         return self._fallback_response(req, coverage, voice_observation, status="complete")
-
-    async def _filter_analyzable_records(self, req: ReportGenerateRequest, deadline: float) -> ReportGenerateRequest:
-        pending = [entry for entry in req.entries if entry.text and entry.analysis_status is None]
-        statuses = {}
-        if pending:
-            analysis = await self.analyze_emotions(EmotionAnalysisRequest.model_validate({
-                "entries": [{"id": entry.id, "text": entry.text} for entry in pending],
-            }), deadline=deadline)
-            statuses = {entry.id: entry.analysis_status for entry in analysis.entries}
-        entries = [
-            entry for entry in req.entries
-            if (entry.analysis_status or statuses.get(entry.id)) == "analyzable"
-            or (not entry.text and entry.analysis_status != "insufficient_context")
-        ]
-        logger.info("Report eligibility included=%d excluded=%d", len(entries), len(req.entries) - len(entries))
-        return req.model_copy(update={"entries": entries})
 
     async def analyze_emotions(self, req: EmotionAnalysisRequest, *, deadline: float | None = None) -> EmotionAnalysisData:
         """답변 본문을 LLM으로 의미 분석하고, 누락·형식 오류는 허용하지 않음."""

@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from app.schemas.report_schema import EmotionAnalysisEntry, EmotionAnalysisRequest, ReportGenerateRequest
 from app.schemas.conversation_schema import ConversationReplyRequest
-from app.services.report_service import EmotionAnalysisUnavailable, ReportService
+from app.services.report_service import ReportService
 from app.services.conversation_service import ConversationService
 from app.clients.gemini_client import _simplify_response_schema
 from app.services.report_service import _EMOTION_ANALYSIS_OUTPUT_SCHEMA
@@ -67,24 +67,29 @@ class InputEligibilityTests(unittest.TestCase):
             with self.subTest(payload=payload), self.assertRaises(ValidationError):
                 EmotionAnalysisEntry.model_validate(payload)
 
-    def test_unassessed_direct_report_is_checked_before_narrative(self):
-        client = Client({"entries": [assessment("1"), assessment("2")]})
+    def test_unassessed_records_are_preserved_without_an_eligibility_call(self):
+        client = Client({"excerpts": []})
         request = self.request([{"id": "1", "text": "ㅁㄴㅇㄹ"}, {"id": "2", "text": "asdfasdf"}])
         result = asyncio.run(ReportService(client, asyncio.Semaphore(1)).generate(request))
-        self.assertEqual(result.status, "insufficient_data")
-        self.assertEqual(result.coverage.text_entry_count, 0)
+        self.assertEqual(result.status, "complete")
+        self.assertEqual(result.coverage.text_entry_count, 2)
         self.assertEqual(len(client.calls), 1)
-        self.assertNotIn("ㅁㄴㅇㄹ", result.model_dump_json())
+        self.assertIn("ㅁㄴㅇㄹ", client.calls[0]["messages"][1]["content"])
+        self.assertIn("asdfasdf", client.calls[0]["messages"][1]["content"])
         self.assertEqual(len(request.entries), 2)
 
-    def test_failed_analysis_does_not_become_insufficient_or_neutral(self):
-        client = Client({"entries": []}, {"entries": []}, {"entries": []})
-        with self.assertRaises(EmotionAnalysisUnavailable):
-            asyncio.run(ReportService(client, asyncio.Semaphore(1)).generate(
-                self.request([{"id": "1", "text": "오늘 피곤했어"}]),
-            ))
+    def test_single_unassessed_record_produces_a_short_report_without_emotion_calls(self):
+        client = Client()
+        result = asyncio.run(ReportService(client, asyncio.Semaphore(1)).generate(
+            self.request([{"id": "1", "text": "ㅋㅋ"}]),
+        ))
+        self.assertEqual(result.status, "insufficient_data")
+        self.assertEqual(result.coverage.entry_count, 1)
+        self.assertEqual(result.coverage.text_entry_count, 1)
+        self.assertIn("1개", result.report.opening)
+        self.assertEqual(client.calls, [])
 
-    def test_verified_exclusion_removes_text_from_narrative_and_coverage(self):
+    def test_emotion_abstention_does_not_remove_text_from_narrative_or_coverage(self):
         client = Client({"excerpts": []})
         request = self.request([
             {"id": "1", "text": "ㅁㄴㅇㄹ", "analysis_status": "insufficient_context"},
@@ -92,9 +97,10 @@ class InputEligibilityTests(unittest.TestCase):
             {"id": "3", "text": "기분 좋았다.", "analysis_status": "analyzable"},
         ])
         result = asyncio.run(ReportService(client, asyncio.Semaphore(1)).generate(request))
-        self.assertEqual(result.coverage.entry_count, 2)
-        self.assertNotIn("ㅁㄴㅇㄹ", client.calls[0]["messages"][1]["content"])
-        self.assertNotIn("ㅁㄴㅇㄹ", result.model_dump_json())
+        self.assertEqual(result.coverage.entry_count, 3)
+        self.assertIn("ㅁㄴㅇㄹ", client.calls[0]["messages"][1]["content"])
+        self.assertEqual(result.coverage.text_entry_count, 3)
+        self.assertEqual(result.report.observations[0].evidence_entry_ids, ["1", "2", "3"])
 
     def test_safety_precedes_even_caller_supplied_exclusion(self):
         client = Client()
